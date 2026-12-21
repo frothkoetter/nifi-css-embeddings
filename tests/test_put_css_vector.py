@@ -315,8 +315,8 @@ def test_knox_token_configures_bearer_and_keeps_proxy_token_path():
 
 
 def test_bulk_payload_ends_with_newline():
-    assert ensure_bulk_newline('{"index":{}}\n{"text":"ping"}') == '{"index":{}}\n{"text":"ping"}\n'
-    assert ensure_bulk_newline('{"index":{}}\n{"text":"ping"}\n') == '{"index":{}}\n{"text":"ping"}\n'
+    assert ensure_bulk_newline('{"index":{}}\n{"text":"ping"}') == b'{"index":{}}\n{"text":"ping"}\n'
+    assert ensure_bulk_newline('{"index":{}}\n{"text":"ping"}\n') == b'{"index":{}}\n{"text":"ping"}\n'
     assert ensure_bulk_newline(b'{"index":{}}') == b'{"index":{}}\n'
 
     processor = PutCssVector()
@@ -326,9 +326,44 @@ def test_bulk_payload_ends_with_newline():
     processor.transform(context, flowfile)
 
     call = OpenSearchVectorSearch.instances[0].client.calls[0]
-    assert call["body"].endswith("\n")
-    assert not call["body"].endswith("\n\n")
+    assert call["body"].endswith(b"\n")
+    assert not call["body"].endswith(b"\n\n")
     assert call["headers"]["content-type"] == "application/x-ndjson"
+
+
+class _OneShotBody:
+    def __init__(self, payload):
+        self.payload = payload
+        self.reads = 0
+
+    def read(self):
+        self.reads += 1
+        if self.reads > 1:
+            raise AssertionError("body stream was read twice")
+        return self.payload
+
+
+def test_bulk_body_is_repeatable_bytes():
+    stream = _OneShotBody(b'{"index":{}}\n{"text":"ping"}')
+    payload = ensure_bulk_newline(stream)
+    assert stream.reads == 1
+    assert isinstance(payload, bytes)
+    assert not hasattr(payload, "read")
+    assert payload == b'{"index":{}}\n{"text":"ping"}\n'
+    assert payload == b'{"index":{}}\n{"text":"ping"}\n'
+
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+    processor.transform(context, flowfile)
+
+    call = OpenSearchVectorSearch.instances[0].client.calls[0]
+    body = call["body"]
+    assert isinstance(body, bytes)
+    assert body.endswith(b"\n")
+    assert call["headers"]["content-length"] == str(len(body))
+    assert "transfer-encoding" not in {name.lower() for name in call["headers"]}
 
 
 def test_http_host_path_prefix_is_passed_to_opensearch():

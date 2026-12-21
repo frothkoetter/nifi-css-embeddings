@@ -177,26 +177,47 @@ def _bearer_auth(token):
 
 
 def ensure_bulk_newline(body):
-    """Bulk NDJSON must end with a newline. Knox drops that byte from application/json."""
-    if isinstance(body, bytes):
-        if body.endswith(b"\n"):
-            return body
-        return body + b"\n"
-    if not isinstance(body, str):
-        body = json.dumps(body)
-    if body.endswith("\n"):
-        return body
-    return body + "\n"
+    """Return bulk NDJSON as bytes ending in a newline.
+
+    bytes are a repeatable request entity. A file or generator is one-shot, and Knox
+    cannot retry that POST.
+    """
+    if hasattr(body, "read"):
+        body = body.read()
+    if isinstance(body, str):
+        payload = body.encode("utf-8")
+    elif isinstance(body, bytes):
+        payload = body
+    elif isinstance(body, bytearray):
+        payload = bytes(body)
+    else:
+        payload = json.dumps(body).encode("utf-8")
+    if payload.endswith(b"\n"):
+        return payload
+    return payload + b"\n"
 
 
 def _send_bulk_ndjson(client):
-    """Send bulk with a trailing newline and the NDJSON content type Knox keeps intact."""
+    """Send bulk as bytes with Content-Length so Knox can retry the POST."""
     original = client.bulk
 
     def bulk(body, *args, **kwargs):
+        payload = ensure_bulk_newline(body)
         headers = dict(kwargs.pop("headers", None) or {})
         headers["content-type"] = "application/x-ndjson"
-        return original(ensure_bulk_newline(body), *args, headers=headers, **kwargs)
+        headers["content-length"] = str(len(payload))
+        transport = getattr(client, "transport", None)
+        if transport is not None and hasattr(transport, "perform_request"):
+            # opensearch-py bulk() iterates a non-string body. Give it text, with the
+            # byte length already set so the HTTP client does not switch to chunked encoding.
+            return transport.perform_request(
+                "POST",
+                "/_bulk",
+                params=kwargs.pop("params", None),
+                body=payload.decode("utf-8"),
+                headers=headers,
+            )
+        return original(payload, *args, headers=headers, **kwargs)
 
     client.bulk = bulk
 
@@ -283,7 +304,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.2.5"
+        version = "1.2.6"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "

@@ -6,11 +6,16 @@ exec python3 - << 'PY'
 import base64
 import json
 import os
+import re
 import ssl
 import sys
 import urllib.error
 import urllib.request
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
+
+print(f"USERNAME={'yes' if os.environ.get('USERNAME') else 'no'}")
+print(f"PASSWORD={'yes' if os.environ.get('PASSWORD') else 'no'}")
+print(f"CSS_URL={'yes' if os.environ.get('CSS_URL') else 'no'}")
 
 key = os.environ.get("AZURE_OPENAI_API_KEY", "")
 endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "https://cemea-demo.openai.azure.com/").rstrip("/")
@@ -35,6 +40,36 @@ def scrub(text):
     return text
 
 
+def redact_vectors(text):
+    def replace(match):
+        if match.group(1).count(",") >= 8:
+            return "[vector redacted]"
+        return match.group(0)
+
+    return re.sub(r"\[([^\[\]]*)\]", replace, text)
+
+
+def public_url(url):
+    parts = urlsplit(url)
+    host_text = parts.hostname or ""
+    if parts.port:
+        host_text = f"{host_text}:{parts.port}"
+    return urlunsplit((parts.scheme, host_text, parts.path, "", ""))
+
+
+def response_body(raw):
+    return redact_vectors(scrub(raw or ""))[:500]
+
+
+def report_css(step, url, status, raw):
+    print(f"step={step}")
+    print(f"url={public_url(url)}")
+    print(f"css_status={'' if status is None else status}")
+    print(f"body={response_body(raw)}")
+    if status == 401:
+        print("basic auth was rejected by Knox")
+
+
 def emit_azure(status, length):
     status_text = "" if status is None else str(status)
     length_text = "" if length is None else str(length)
@@ -56,7 +91,8 @@ def request(url, method, body=None, timeout=20):
         "Authorization": f"Basic {token}",
     }
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    # Auth stays in the header. Userinfo in the URL is not sent or printed.
+    req = urllib.request.Request(public_url(url), data=data, headers=headers, method=method)
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
     try:
         with opener.open(req, timeout=timeout) as response:
@@ -65,25 +101,8 @@ def request(url, method, body=None, timeout=20):
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         return exc.code, raw
-
-
-def short_error(raw):
-    text = scrub(raw or "")
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        payload = None
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict):
-            reason = error.get("reason") or error.get("type") or "error"
-            return scrub(str(reason))[:300]
-        message = payload.get("message")
-        if message:
-            return scrub(str(message))[:300]
-    if len(text) > 300 or "[" in text:
-        return "response omitted"
-    return text
+    except urllib.error.URLError as exc:
+        return None, scrub(f"{type(exc.reason).__name__ if getattr(exc, 'reason', None) else type(exc).__name__}: {exc.reason if getattr(exc, 'reason', None) else exc}")
 
 
 if not key:
@@ -132,6 +151,8 @@ if azure_status != 200 or length != dimensions:
 index_url = f"{css_url}/{quote(index_name, safe='')}"
 doc_url = f"{index_url}/_doc/ping"
 exists, exists_body = request(index_url, "GET")
+if exists != 200:
+    report_css("index exists", index_url, exists, exists_body)
 if exists == 404:
     mapping = {
         "settings": {"index": {"knn": True}},
@@ -152,12 +173,11 @@ if exists == 404:
     }
     created, created_body = request(index_url, "PUT", mapping)
     if created != 200:
-        emit_css(created, None)
-        sys.stderr.write(f"css: create index failed: {short_error(created_body)}\n")
+        report_css("create index", index_url, created, created_body)
+        print("css_vector_length=")
         raise SystemExit(1)
 elif exists != 200:
-    emit_css(exists, None)
-    sys.stderr.write(f"css: index lookup failed: {short_error(exists_body)}\n")
+    print("css_vector_length=")
     raise SystemExit(1)
 
 written, written_body = request(
@@ -165,20 +185,25 @@ written, written_body = request(
     "PUT",
     {"text": "ping", "vector_field": embedding},
 )
+if written != 200:
+    report_css("index doc", doc_url, written, written_body)
 if written not in (200, 201):
-    emit_css(written, None)
-    sys.stderr.write(f"css: index document failed: {short_error(written_body)}\n")
+    print("css_vector_length=")
     raise SystemExit(1)
 
 read_status, read_body = request(doc_url, "GET")
 stored_length = None
+if read_status != 200:
+    report_css("get doc", doc_url, read_status, read_body)
 if read_status == 200:
     try:
         stored = json.loads(read_body).get("_source", {}).get("vector_field")
         stored_length = len(stored) if isinstance(stored, list) else 0
     except json.JSONDecodeError:
         stored_length = None
-emit_css(read_status, stored_length)
+    emit_css(read_status, stored_length)
+else:
+    print("css_vector_length=")
 if read_status != 200 or stored_length != dimensions:
     raise SystemExit(1)
 PY

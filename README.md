@@ -46,9 +46,10 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | Azure OpenAI Endpoint | | Used when provider is `azureopenai` |
 | Deployment | `cemea-hol-text-embedding-3-large` | Used when provider is `azureopenai` |
 | API Version | `2024-02-01` | Azure `api_version`. `2023-05-15` ignores `dimensions` |
-| HTTP Host | `http://localhost:9200` | CSS / OpenSearch URL |
-| Username | | OpenSearch basic auth |
-| Password | | Sensitive. OpenSearch basic auth |
+| HTTP Host | `http://localhost:9200` | CSS / OpenSearch URL. The path is kept. For Knox, set `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/` |
+| Username | | OpenSearch basic auth. Not sent when Knox Token is set |
+| Password | | Sensitive. OpenSearch basic auth. Not sent when Knox Token is set |
+| Knox Token | | Sensitive. When set, OpenSearch uses `Authorization: Bearer` and basic auth is not sent |
 | Index Name | | OpenSearch index |
 | Document ID Field Name | | Metadata field used as the document id |
 | Vector Field Name | `vector_field` | `knn_vector` field |
@@ -63,7 +64,7 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | EF Construction | `512` | Custom mapping |
 | M | `16` | Custom mapping. Integer from 2 to 100 |
 
-Point **HTTP Host** at the Cloudera Semantic Search OpenSearch endpoint and set **Username** and **Password** when that endpoint requires basic auth. Port 9200 on the CSS master is VPC-only. From a Mac or NiFi, set **HTTP Host** to the full Knox URL, including the path, for example `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. The processor passes that value through as the OpenSearch URL. Existing indexes are updated in place. A missing index is created. If creation fails because `nmslib` is not available, set **New Index Strategy** to `Custom index mapping` and **Engine** to `lucene`.
+Point **HTTP Host** at the Cloudera Semantic Search OpenSearch endpoint. Port 9200 on the CSS master is VPC-only. Basic auth on `cdp-proxy-api` returns 401. From a Mac or NiFi, set **HTTP Host** to `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/` and set **Knox Token** to the Knox JWT. The processor passes that URL through, including the path, and sends `Authorization: Bearer`. Username and Password are not sent when Knox Token is set. Leave Knox Token empty and set Username and Password only for a basic-auth endpoint. Existing indexes are updated in place. A missing index is created. If creation fails because `nmslib` is not available, set **New Index Strategy** to `Custom index mapping` and **Engine** to `lucene`.
 
 ## Tests
 

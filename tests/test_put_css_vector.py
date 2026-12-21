@@ -33,6 +33,7 @@ AZURE_VALUES = {
     "HTTP Host": "https://css.example:9200",
     "Username": "css-user",
     "Password": "css-secret",
+    "Knox Token": None,
     "Index Name": "docs",
     "Document ID Field Name": "id",
     "Vector Field Name": "vector_field",
@@ -112,7 +113,11 @@ def test_property_names_defaults_and_sensitivity():
     assert getattr(props["Azure OpenAI Endpoint"], "default_value", None) is None
     assert "https://cemea-demo.openai.azure.com/" in props["Azure OpenAI Endpoint"].description
     assert props["Password"].sensitive is True
+    assert props["Knox Token"].sensitive is True
+    assert getattr(props["Knox Token"], "default_value", None) is None
     assert props["HTTP Host"].default_value == "http://localhost:9200"
+    assert "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/" in props["HTTP Host"].description
+    assert "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/" in props["Knox Token"].description
     assert props["Vector Field Name"].default_value == "vector_field"
     assert props["Embedding Size"].default_value == "768"
     assert props["Text Field Name"].default_value == "text"
@@ -262,6 +267,50 @@ def test_transform_writes_embeddings_to_opensearch():
     assert store.added["ids"] == ["a-1"]
     assert store.added["bulk_size"] == 1
     assert store.added["http_auth"] == ("css-user", "css-secret")
+
+
+def test_knox_token_configures_bearer_and_keeps_proxy_token_path():
+    knox_url = "https://css.example/triton-css/cdp-proxy-token/opensearch/"
+    values = dict(AZURE_VALUES, **{
+        "HTTP Host": knox_url,
+        "Knox Token": "knox-token-sample",
+    })
+    params = create_authentication_params(FakeContext(values))
+    assert "http_auth" in params
+    assert not isinstance(params["http_auth"], tuple)
+    assert params["http_auth"]("GET", knox_url, None) == {
+        "Authorization": "Bearer knox-token-sample"
+    }
+
+    processor = PutCssVector()
+    context = FakeContext(values)
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+    processor.transform(context, flowfile)
+
+    kwargs = OpenSearchVectorSearch.instances[0].kwargs
+    assert kwargs["opensearch_url"] == knox_url
+    assert "cdp-proxy-token/opensearch/" in kwargs["opensearch_url"]
+    assert kwargs["http_auth"]("GET", knox_url, None) == {
+        "Authorization": "Bearer knox-token-sample"
+    }
+    assert ("css-user", "css-secret") not in kwargs.values()
+    assert OpenSearchVectorSearch.instances[0].added["http_auth"]("PUT", knox_url, None) == {
+        "Authorization": "Bearer knox-token-sample"
+    }
+
+    original = OpenSearchVectorSearch.add_texts
+
+    def explode(self, **kwargs):
+        raise RuntimeError("rejected knox-token-sample")
+
+    OpenSearchVectorSearch.add_texts = explode
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            processor.transform(context, flowfile)
+    finally:
+        OpenSearchVectorSearch.add_texts = original
+    assert "knox-token-sample" not in str(caught.value)
 
 
 def test_http_host_path_prefix_is_passed_to_opensearch():

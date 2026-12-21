@@ -167,12 +167,27 @@ def _azure_client(api_key, azure_endpoint, api_version):
     )
 
 
+def _bearer_auth(token):
+    """OpenSearch urllib3 calls this as http_auth(method, url, body) and sends the returned headers."""
+
+    def auth(method, url, body):
+        return {"Authorization": "Bearer " + token}
+
+    return auth
+
+
 def create_authentication_params(context):
     """Build the OpenSearch client auth kwargs used by PutOpenSearchVector."""
+    params = {"verify_certs": "true"}
+    knox_token = context.getProperty(PutCssVector.KNOX_TOKEN).getValue()
+    if isinstance(knox_token, str):
+        knox_token = knox_token.strip()
+    if knox_token:
+        params["http_auth"] = _bearer_auth(knox_token)
+        return params
+
     username = context.getProperty(PutCssVector.USERNAME).getValue()
     password = context.getProperty(PutCssVector.PASSWORD).getValue()
-
-    params = {"verify_certs": "true"}
 
     if username is not None and password is not None:
         params["http_auth"] = (username, password)
@@ -234,7 +249,8 @@ def parse_documents(json_lines, id_field_name, file_name):
                 'Deployment', and 'API Version'.
                 For openai, set 'Model'.
                 Set 'HTTP Host' to the Cloudera Semantic Search OpenSearch URL.
-                Set 'Index Name', and Username and Password when CSS requires basic auth.
+                For Knox, set 'HTTP Host' to the cdp-proxy-token URL and set 'Knox Token'.
+                Username and Password are for basic auth and are not sent when Knox Token is set.
                 """,
 )
 class PutCssVector(FlowFileTransform):
@@ -242,7 +258,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.2.2"
+        version = "1.2.3"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "
@@ -324,7 +340,7 @@ class PutCssVector(FlowFileTransform):
     )
     HTTP_HOST = PropertyDescriptor(
         name="HTTP Host",
-        description="URL where OpenSearch is hosted. Point this at Cloudera Semantic Search.",
+        description="URL where OpenSearch is hosted. Point this at Cloudera Semantic Search. The path is kept. For Knox token auth set this to https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/ and set Knox Token.",
         default_value="http://localhost:9200",
         required=True,
         validators=[StandardValidators.URL_VALIDATOR],
@@ -339,6 +355,13 @@ class PutCssVector(FlowFileTransform):
     PASSWORD = PropertyDescriptor(
         name="Password",
         description="The password to use for authenticating to OpenSearch server",
+        required=False,
+        sensitive=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    )
+    KNOX_TOKEN = PropertyDescriptor(
+        name="Knox Token",
+        description="Sensitive Knox JWT. When set, OpenSearch requests use Authorization Bearer and Username and Password are not sent. Use the HTTP Host cdp-proxy-token URL https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/ .",
         required=False,
         sensitive=True,
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
@@ -485,6 +508,7 @@ class PutCssVector(FlowFileTransform):
         HTTP_HOST,
         USERNAME,
         PASSWORD,
+        KNOX_TOKEN,
         INDEX_NAME,
         DOC_ID_FIELD_NAME,
         VECTOR_FIELD,
@@ -515,6 +539,7 @@ class PutCssVector(FlowFileTransform):
         secrets = (
             context.getProperty(self.API_KEY).getValue(),
             context.getProperty(self.PASSWORD).getValue(),
+            context.getProperty(self.KNOX_TOKEN).getValue(),
         )
         try:
             return self._transform(context, flowfile)
@@ -525,6 +550,7 @@ class PutCssVector(FlowFileTransform):
         secrets = (
             context.getProperty(self.API_KEY).getValue(),
             context.getProperty(self.PASSWORD).getValue(),
+            context.getProperty(self.KNOX_TOKEN).getValue(),
         )
         if self.embeddings is None:
             raise RuntimeError("Processor is not scheduled")

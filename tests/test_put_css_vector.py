@@ -116,6 +116,9 @@ def test_property_names_defaults_and_sensitivity():
     assert props["Text Field Name"].default_value == "text"
     assert props["New Index Strategy"].default_value == "Default index mapping"
     assert props["M"].default_value == "16"
+    assert props["M"].validators == [
+        sys.modules["nifiapi.properties"].StandardValidators.POSITIVE_INTEGER_VALIDATOR
+    ]
 
     for azure_only in ("Azure OpenAI Endpoint", "Deployment", "API Version"):
         assert props[azure_only].dependencies[0].value == "azureopenai"
@@ -254,6 +257,24 @@ def test_custom_index_mapping_passes_lucene_settings():
     assert added["ef_search"] == 256
     assert added["ef_construction"] == 128
     assert added["m"] == 8
+
+
+@pytest.mark.parametrize("m_value", ["1", "101"])
+def test_m_outside_2_to_100_is_rejected(m_value):
+    values = dict(AZURE_VALUES, **{
+        "New Index Strategy": "Custom index mapping",
+        "Engine": "lucene",
+        "Lucene Space Type": "Cosine similarity",
+        "EF Search": "256",
+        "EF Construction": "128",
+        "M": m_value,
+    })
+    processor = PutCssVector()
+    context = FakeContext(values)
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+    with pytest.raises(RuntimeError, match="M must be an integer from 2 to 100"):
+        processor.transform(context, flowfile)
 
 
 def test_transform_redacts_opensearch_password():

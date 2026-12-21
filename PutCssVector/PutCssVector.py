@@ -406,7 +406,7 @@ class PutCssVector(FlowFileTransform):
                     "decreasing this value can have a large impact on memory consumption. Keep this value between 2 and 100.",
         default_value="16",
         required=False,
-        validators=[StandardValidators.create_long_validator(2, 100, True)],
+        validators=[StandardValidators.POSITIVE_INTEGER_VALIDATOR],
         dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
     )
 
@@ -486,7 +486,10 @@ class PutCssVector(FlowFileTransform):
 
             params["ef_search"] = context.getProperty(self.EF_SEARCH).evaluateAttributeExpressions().asInteger()
             params["ef_construction"] = context.getProperty(self.EF_CONSTRUCTION).evaluateAttributeExpressions().asInteger()
-            params["m"] = context.getProperty(self.M).evaluateAttributeExpressions().asInteger()
+            m = context.getProperty(self.M).evaluateAttributeExpressions().asInteger()
+            if m < 2 or m > 100:
+                raise ValueError("M must be an integer from 2 to 100")
+            params["m"] = m
 
         json_lines = flowfile.getContentsAsBytes().decode()
         parsed_documents = parse_documents(json_lines, id_field_name, file_name)

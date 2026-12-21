@@ -20,10 +20,7 @@ class StandardValidators:
     NON_EMPTY_VALIDATOR = "non-empty"
     URL_VALIDATOR = "url"
     NON_NEGATIVE_INTEGER_VALIDATOR = "non-negative-int"
-
-    @staticmethod
-    def create_long_validator(minimum, maximum, inclusive):
-        return ("long", minimum, maximum, inclusive)
+    POSITIVE_INTEGER_VALIDATOR = "positive-int"
 
 
 class ExpressionLanguageScope:

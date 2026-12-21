@@ -72,3 +72,37 @@ python3 -m pytest
 ```
 
 The tests stub NiFi and OpenSearch. They do not call OpenAI or Azure.
+
+## Local checks
+
+Scripts in `scripts/` read secrets from the environment. They take no secret arguments and do not store tokens or keys in the repo.
+
+| Variable | Default |
+| --- | --- |
+| `CSS_URL` | `https://triton-css-master0.se-sandb.a465-9q4k.cloudera.site:9200` |
+| `CSS_USER` | none |
+| `CSS_PASSWORD` | none |
+| `AZURE_OPENAI_ENDPOINT` | `https://cemea-demo.openai.azure.com/` |
+| `AZURE_OPENAI_API_KEY` | none |
+| `AZURE_OPENAI_DEPLOYMENT` | `cemea-hol-text-embedding-3-large` |
+| `AZURE_OPENAI_API_VERSION` | `2023-05-15` |
+
+`AZURE_OPENAI_API_VERSION` applies only to `scripts/test-azure-embeddings.sh`. The processor property **API Version** still defaults to `2024-12-01-preview`.
+
+From the repository root:
+
+```bash
+export CSS_USER CSS_PASSWORD AZURE_OPENAI_API_KEY
+./scripts/test-css.sh
+./scripts/test-azure-embeddings.sh
+./scripts/test-all.sh
+./scripts/test-nifi-processor.sh
+```
+
+`test-css.sh` uses `curl -vk --max-time 20` for `GET /` and `GET /_cat/indices?v` with basic auth. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure.
+
+`test-azure-embeddings.sh` posts one embedding for the input `ping` and prints the HTTP status and vector length. It does not print the key or the vector.
+
+`test-all.sh` runs those two checks and prints a summary.
+
+`test-nifi-processor.sh` creates `.venv` when it is missing, installs `PutCssVector/requirements.txt` and pytest, and runs `tests/test_nifi_load.py` and `tests/test_put_css_vector.py`. It prints `pass` or `fail` and the `ProcessorDetails.version` loaded from `PutCssVector/PutCssVector.py`. It does not call Azure or CSS and does not need API keys. `python3 -m venv` needs the `python3-venv` package on Debian and Ubuntu.

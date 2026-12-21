@@ -221,7 +221,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.1.0"
+        version = "1.2.0"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "
@@ -259,8 +259,8 @@ class PutCssVector(FlowFileTransform):
     EMBEDDINGS_PROVIDER = PropertyDescriptor(
         name="Embeddings Provider",
         description="Which service creates embeddings. 'openai' uses the public OpenAI API. 'azureopenai' uses Azure OpenAI.",
-        allowable_values=[OPENAI, AZURE_OPENAI],
-        default_value=AZURE_OPENAI,
+        allowable_values=["openai", "azureopenai"],
+        default_value="azureopenai",
         required=True,
     )
     API_KEY = PropertyDescriptor(
@@ -276,14 +276,14 @@ class PutCssVector(FlowFileTransform):
         default_value="text-embedding-3-large",
         required=True,
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, OPENAI)],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, "openai")],
     )
     AZURE_OPENAI_ENDPOINT = PropertyDescriptor(
         name="Azure OpenAI Endpoint",
         description="Azure OpenAI resource endpoint, for example https://cemea-demo.openai.azure.com/",
         required=True,
         validators=[StandardValidators.URL_VALIDATOR],
-        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, "azureopenai")],
     )
     DEPLOYMENT = PropertyDescriptor(
         name="Deployment",
@@ -291,7 +291,7 @@ class PutCssVector(FlowFileTransform):
         default_value="cemea-hol-text-embedding-3-large",
         required=True,
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, "azureopenai")],
     )
     API_VERSION = PropertyDescriptor(
         name="API Version",
@@ -299,7 +299,7 @@ class PutCssVector(FlowFileTransform):
         default_value="2024-12-01-preview",
         required=True,
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, "azureopenai")],
     )
     HTTP_HOST = PropertyDescriptor(
         name="HTTP Host",
@@ -367,49 +367,65 @@ class PutCssVector(FlowFileTransform):
         description="Specifies the Mapping strategy to use for new index creation. The default template values are the following: "
                     "{engine: nmslib, space_type: l2, ef_search: 512, ef_construction: 512, m: 16}. "
                     "Cloudera Semantic Search often requires the lucene engine; choose Custom index mapping and Engine lucene when creating an index.",
-        allowable_values=[DEFAULT_INDEX_MAPPING, CUSTOM_INDEX_MAPPING],
-        default_value=DEFAULT_INDEX_MAPPING,
+        allowable_values=["Default index mapping", "Custom index mapping"],
+        default_value="Default index mapping",
         required=False,
     )
     ENGINE = PropertyDescriptor(
         name="Engine",
         description="The approximate k-NN library to use for indexing and search.",
-        allowable_values=list(ENGINE_VALUES.keys()),
-        default_value=NMSLIB[0],
+        allowable_values=[
+            "nmslib (Non-Metric Space Library)",
+            "faiss (Facebook AI Similarity Search)",
+            "lucene",
+        ],
+        default_value="nmslib (Non-Metric Space Library)",
         required=False,
-        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping")],
     )
     NMSLIB_SPACE_TYPE = PropertyDescriptor(
         name="NMSLIB Space Type",
         description="The vector space used to calculate the distance between vectors.",
-        allowable_values=list(NMSLIB_SPACE_TYPE_VALUES.keys()),
-        default_value=L2[0],
+        allowable_values=[
+            "L2 (Euclidean distance)",
+            "L1 (Manhattan distance)",
+            "L-infinity (chessboard) distance",
+            "Cosine similarity",
+            "Inner product",
+        ],
+        default_value="L2 (Euclidean distance)",
         required=False,
         dependencies=[
-            PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING),
-            PropertyDependency(ENGINE, NMSLIB[0]),
+            PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping"),
+            PropertyDependency(ENGINE, "nmslib (Non-Metric Space Library)"),
         ],
     )
     FAISS_SPACE_TYPE = PropertyDescriptor(
         name="FAISS Space Type",
         description="The vector space used to calculate the distance between vectors.",
-        allowable_values=list(FAISS_SPACE_TYPE_VALUES.keys()),
-        default_value=L2[0],
+        allowable_values=[
+            "L2 (Euclidean distance)",
+            "Inner product",
+        ],
+        default_value="L2 (Euclidean distance)",
         required=False,
         dependencies=[
-            PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING),
-            PropertyDependency(ENGINE, FAISS[0]),
+            PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping"),
+            PropertyDependency(ENGINE, "faiss (Facebook AI Similarity Search)"),
         ],
     )
     LUCENE_SPACE_TYPE = PropertyDescriptor(
         name="Lucene Space Type",
         description="The vector space used to calculate the distance between vectors.",
-        allowable_values=list(LUCENE_SPACE_TYPE_VALUES.keys()),
-        default_value=L2[0],
+        allowable_values=[
+            "L2 (Euclidean distance)",
+            "Cosine similarity",
+        ],
+        default_value="L2 (Euclidean distance)",
         required=False,
         dependencies=[
-            PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING),
-            PropertyDependency(ENGINE, LUCENE[0]),
+            PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping"),
+            PropertyDependency(ENGINE, "lucene"),
         ],
     )
     EF_SEARCH = PropertyDescriptor(
@@ -418,7 +434,7 @@ class PutCssVector(FlowFileTransform):
         default_value="512",
         required=False,
         validators=[StandardValidators.NON_NEGATIVE_INTEGER_VALIDATOR],
-        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping")],
     )
     EF_CONSTRUCTION = PropertyDescriptor(
         name="EF Construction",
@@ -426,7 +442,7 @@ class PutCssVector(FlowFileTransform):
         default_value="512",
         required=False,
         validators=[StandardValidators.NON_NEGATIVE_INTEGER_VALIDATOR],
-        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping")],
     )
     M = PropertyDescriptor(
         name="M",
@@ -435,7 +451,7 @@ class PutCssVector(FlowFileTransform):
         default_value="16",
         required=False,
         validators=[StandardValidators.POSITIVE_INTEGER_VALIDATOR],
-        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, "Custom index mapping")],
     )
 
     properties = [

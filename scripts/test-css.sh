@@ -14,16 +14,13 @@ if [[ -z "${PASSWORD:-}" ]]; then
   exit 1
 fi
 
-if [[ -n "${CSS_URL:-}" ]]; then
-  css_url="${CSS_URL%/}"
-elif [[ -z "${CSS_HOST:-}" ]]; then
+if [[ -z "${CSS_URL:-}" && -z "${CSS_HOST:-}" ]]; then
   echo "error: CSS_HOST is empty"
   exit 1
-elif [[ "${CSS_HOST}" == *":"* || "${CSS_HOST}" == *"/"* || "${CSS_HOST}" == *" "* ]]; then
+fi
+if [[ -z "${CSS_URL:-}" && ( "${CSS_HOST}" == *":"* || "${CSS_HOST}" == *"/"* || "${CSS_HOST}" == *" "* ) ]]; then
   echo "error: CSS_HOST must be a hostname only, with no scheme or port"
   exit 1
-else
-  css_url="https://${CSS_HOST}:9200"
 fi
 
 request() {
@@ -31,8 +28,19 @@ request() {
   local err rc code
   err=$(mktemp)
   set +e
-  code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
-    --write-out '%{http_code}' -u "${USERNAME}:${PASSWORD}" "${css_url}${path}" 2>"$err")
+  if [[ -n "${CSS_URL:-}" ]]; then
+    code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
+      --write-out '%{http_code}' \
+      -u "${USERNAME}:${PASSWORD}" \
+      "${CSS_URL%/}${path}" \
+      2>"$err")
+  else
+    code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
+      --write-out '%{http_code}' \
+      -u "${USERNAME}:${PASSWORD}" \
+      "https://${CSS_HOST}:9200${path}" \
+      2>"$err")
+  fi
   rc=$?
   set -e
   if [[ -s "$err" ]]; then

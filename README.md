@@ -4,7 +4,7 @@ Drop-in Apache NiFi Python processor that embeds text and writes it to Cloudera 
 
 The write path follows [PutOpenSearchVector](https://github.com/apache/nifi/blob/7f29dc5b608b1b4f19866f4a63387d30878742d2/nifi-python-extensions/nifi-text-embeddings-module/src/main/python/vectorstores/PutOpenSearchVector.py) at commit `7f29dc5b608b1b4f19866f4a63387d30878742d2`: same HTTP host, index name, username, and password. Embeddings are created with OpenAI or Azure OpenAI. The API key is a sensitive processor property and is not stored in this repository.
 
-Copy `PutCssVector/` into NiFi's Python extensions directory (for example `$NIFI_HOME/python/extensions/PutCssVector`) and refresh the processor list. NiFi installs `requirements.txt`. Requires NiFi 2 Python (3.10 or 3.11).
+`PutCssVector.py` is one file and does not import other local modules, so Cloudera DataFlow can load it by itself. Keep `requirements.txt` in the same directory. Copy both into NiFi's Python extensions directory (for example `$NIFI_HOME/python/extensions/PutCssVector`) and refresh the processor list. Requires NiFi 2 Python (3.10 or 3.11).
 
 ## FlowFile format
 

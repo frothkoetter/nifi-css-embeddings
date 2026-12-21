@@ -8,9 +8,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PROCESSOR_DIR = ROOT / "PutCssVector"
 sys.path.insert(0, str(PROCESSOR_DIR))
 
-from EmbeddingProvider import AZURE_OPENAI, OPENAI, create_embedding_service  # noqa: E402
-from OpenSearchVectorUtils import create_authentication_params, parse_documents  # noqa: E402
-from PutCssVector import PutCssVector  # noqa: E402
+from PutCssVector import (  # noqa: E402
+    AZURE_OPENAI,
+    OPENAI,
+    PutCssVector,
+    create_authentication_params,
+    create_embedding_service,
+    parse_documents,
+)
 
 FakeOpenAI = sys.modules["openai"].OpenAI
 FakeAzure = sys.modules["openai"].AzureOpenAI
@@ -127,6 +132,10 @@ def test_source_has_no_hardcoded_secret():
     assert "AzureKeyCredential(" in source
     assert "AzureOpenAI(" in source
     assert "OpenAI(" in source
+    processor_source = (PROCESSOR_DIR / "PutCssVector.py").read_text()
+    assert "import EmbeddingProvider" not in processor_source
+    assert "import OpenSearchVectorUtils" not in processor_source
+    assert list(PROCESSOR_DIR.glob("*.py")) == [PROCESSOR_DIR / "PutCssVector.py"]
 
 
 def test_azure_provider_uses_azure_openai_and_key_credential():

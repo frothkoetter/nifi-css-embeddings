@@ -15,10 +15,15 @@
 
 """NiFi processor that embeds text and writes it to Cloudera Semantic Search.
 
-The OpenSearch write path follows Apache NiFi PutOpenSearchVector
-(commit 7f29dc5b608b1b4f19866f4a63387d30878742d2):
+The OpenSearch write path follows Apache NiFi PutOpenSearchVector and
+OpenSearchVectorUtils at commit 7f29dc5b608b1b4f19866f4a63387d30878742d2:
 https://github.com/apache/nifi/blob/7f29dc5b608b1b4f19866f4a63387d30878742d2/nifi-python-extensions/nifi-text-embeddings-module/src/main/python/vectorstores/PutOpenSearchVector.py
+
+This file is self-contained. Cloudera DataFlow loads only PutCssVector.py,
+so the embedding and OpenSearch helpers live here instead of local modules.
 """
+
+import json
 
 from nifiapi.documentation import use_case
 from nifiapi.flowfiletransform import FlowFileTransform, FlowFileTransformResult
@@ -29,29 +34,241 @@ from nifiapi.properties import (
     StandardValidators,
 )
 
-from EmbeddingProvider import (
-    API_KEY,
-    API_VERSION,
-    AZURE_OPENAI_ENDPOINT,
-    DEPLOYMENT,
-    EMBEDDINGS_PROVIDER,
-    MODEL,
-    create_embedding_service,
+OPENAI = "openai"
+AZURE_OPENAI = "azureopenai"
+
+# Space types. Display value, OpenSearch space_type.
+L2 = ("L2 (Euclidean distance)", "l2")
+L1 = ("L1 (Manhattan distance)", "l1")
+LINF = ("L-infinity (chessboard) distance", "linf")
+COSINESIMIL = ("Cosine similarity", "cosinesimil")
+
+EMBEDDINGS_PROVIDER = PropertyDescriptor(
+    name="Embeddings Provider",
+    description="Which service creates embeddings. 'openai' uses the public OpenAI API. 'azureopenai' uses Azure OpenAI.",
+    allowable_values=[OPENAI, AZURE_OPENAI],
+    default_value=AZURE_OPENAI,
+    required=True,
 )
-from OpenSearchVectorUtils import (
-    COSINESIMIL,
-    HTTP_HOST,
-    INDEX_NAME,
-    L1,
-    L2,
-    LINF,
-    PASSWORD,
-    TEXT_FIELD,
-    USERNAME,
-    VECTOR_FIELD,
-    create_authentication_params,
-    parse_documents,
+API_KEY = PropertyDescriptor(
+    name="API Key",
+    description="API key for the selected embeddings provider. Sensitive. It is never hardcoded or written to logs by this processor.",
+    required=True,
+    sensitive=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
 )
+MODEL = PropertyDescriptor(
+    name="Model",
+    description="OpenAI embeddings model. Used when Embeddings Provider is openai.",
+    default_value="text-embedding-3-large",
+    required=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, OPENAI)],
+)
+AZURE_OPENAI_ENDPOINT = PropertyDescriptor(
+    name="Azure OpenAI Endpoint",
+    description="Azure OpenAI resource endpoint, for example https://cemea-demo.openai.azure.com/",
+    required=True,
+    validators=[StandardValidators.URL_VALIDATOR],
+    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+)
+DEPLOYMENT = PropertyDescriptor(
+    name="Deployment",
+    description="Azure OpenAI embeddings deployment name. Sent as the embeddings model when Embeddings Provider is azureopenai.",
+    default_value="cemea-hol-text-embedding-3-large",
+    required=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+)
+API_VERSION = PropertyDescriptor(
+    name="API Version",
+    description="Azure OpenAI api_version query parameter.",
+    default_value="2024-12-01-preview",
+    required=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+)
+HTTP_HOST = PropertyDescriptor(
+    name="HTTP Host",
+    description="URL where OpenSearch is hosted. Point this at Cloudera Semantic Search.",
+    default_value="http://localhost:9200",
+    required=True,
+    validators=[StandardValidators.URL_VALIDATOR],
+    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+)
+USERNAME = PropertyDescriptor(
+    name="Username",
+    description="The username to use for authenticating to OpenSearch server",
+    required=False,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+)
+PASSWORD = PropertyDescriptor(
+    name="Password",
+    description="The password to use for authenticating to OpenSearch server",
+    required=False,
+    sensitive=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+)
+INDEX_NAME = PropertyDescriptor(
+    name="Index Name",
+    description="The name of the OpenSearch index.",
+    sensitive=False,
+    required=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+)
+VECTOR_FIELD = PropertyDescriptor(
+    name="Vector Field Name",
+    description="The name of field in the document where the embeddings are stored. This field need to be a 'knn_vector' typed field.",
+    default_value="vector_field",
+    required=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+)
+TEXT_FIELD = PropertyDescriptor(
+    name="Text Field Name",
+    description="The name of field in the document where the text is stored.",
+    default_value="text",
+    required=True,
+    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+)
+
+# Stay under the embeddings request size limit.
+EMBEDDING_BATCH_SIZE = 128
+
+
+class ProviderEmbeddings:
+    """LangChain-compatible embeddings object (embed_documents / embed_query)."""
+
+    def __init__(self, provider, client, model, api_key):
+        self.provider = provider
+        self._client = client
+        self.model = model
+        self._api_key = api_key
+
+    def __repr__(self):
+        return f"ProviderEmbeddings(provider={self.provider!r}, model={self.model!r})"
+
+    def embed_documents(self, texts):
+        vectors = []
+        documents = list(texts)
+        try:
+            for start in range(0, len(documents), EMBEDDING_BATCH_SIZE):
+                chunk = documents[start:start + EMBEDDING_BATCH_SIZE]
+                if not chunk:
+                    continue
+                response = self._client.embeddings.create(model=self.model, input=chunk)
+                ordered = sorted(response.data, key=lambda item: item.index)
+                vectors.extend(item.embedding for item in ordered)
+        except Exception as exc:
+            raise RuntimeError(_redact(str(exc), self._api_key)) from None
+        return vectors
+
+    def embed_query(self, text):
+        return self.embed_documents([text])[0]
+
+
+def create_embedding_service(context):
+    """Build the embeddings client selected by Embeddings Provider."""
+    provider = context.getProperty(EMBEDDINGS_PROVIDER).getValue()
+    api_key = context.getProperty(API_KEY).getValue()
+    if not api_key:
+        raise ValueError("API Key is required")
+
+    if provider == OPENAI:
+        model = context.getProperty(MODEL).getValue()
+        if not model:
+            raise ValueError("Model is required when Embeddings Provider is openai")
+        return ProviderEmbeddings(OPENAI, _openai_client(api_key), model, api_key)
+
+    if provider == AZURE_OPENAI:
+        endpoint = context.getProperty(AZURE_OPENAI_ENDPOINT).getValue()
+        deployment = context.getProperty(DEPLOYMENT).getValue()
+        api_version = context.getProperty(API_VERSION).getValue()
+        if not endpoint:
+            raise ValueError("Azure OpenAI Endpoint is required when Embeddings Provider is azureopenai")
+        if not deployment:
+            raise ValueError("Deployment is required when Embeddings Provider is azureopenai")
+        if not api_version:
+            raise ValueError("API Version is required when Embeddings Provider is azureopenai")
+        client = _azure_client(api_key, endpoint, api_version)
+        return ProviderEmbeddings(AZURE_OPENAI, client, deployment, api_key)
+
+    raise ValueError(f"Unsupported Embeddings Provider: {provider}")
+
+
+def _openai_client(api_key):
+    from openai import OpenAI
+
+    return OpenAI(api_key=api_key)
+
+
+def _azure_client(api_key, azure_endpoint, api_version):
+    from azure.core.credentials import AzureKeyCredential
+    from openai import AzureOpenAI
+
+    credential = AzureKeyCredential(api_key)
+    return AzureOpenAI(
+        azure_endpoint=azure_endpoint.rstrip("/"),
+        api_key=credential.key,
+        api_version=api_version,
+    )
+
+
+def create_authentication_params(context):
+    """Build the OpenSearch client auth kwargs used by PutOpenSearchVector."""
+    username = context.getProperty(USERNAME).getValue()
+    password = context.getProperty(PASSWORD).getValue()
+
+    params = {"verify_certs": "true"}
+
+    if username is not None and password is not None:
+        params["http_auth"] = (username, password)
+
+    return params
+
+
+def parse_documents(json_lines, id_field_name, file_name):
+    """Parse JSONL documents the same way PutOpenSearchVector does.
+
+    Each non-empty line is a JSON object with a string ``text`` field and a
+    ``metadata`` object. Blank lines are ignored. Null metadata values are
+    dropped so they are not sent to the embedding or index request.
+    """
+    texts = []
+    metadatas = []
+    ids = []
+    for i, line in enumerate(json_lines.split("\n"), start=1):
+        if not line.strip():
+            continue
+        try:
+            doc = json.loads(line)
+        except Exception as exc:
+            raise ValueError(f"Could not parse line {i} as JSON") from exc
+
+        if not isinstance(doc, dict):
+            raise ValueError(f"Line {i} must be a JSON object")
+
+        text = doc.get("text")
+        metadata = doc.get("metadata")
+        if not isinstance(text, str):
+            raise ValueError(f"Line {i} is missing a string 'text' field")
+        if not isinstance(metadata, dict):
+            raise ValueError(f"Line {i} is missing a 'metadata' object")
+
+        texts.append(text)
+        filtered_metadata = {key: value for key, value in metadata.items() if value is not None}
+        metadatas.append(filtered_metadata)
+
+        doc_id = None
+        if id_field_name is not None:
+            doc_id = metadata.get(id_field_name)
+        if doc_id is None:
+            doc_id = file_name + "-" + str(i)
+        ids.append(doc_id)
+
+    return {"texts": texts, "metadatas": metadatas, "ids": ids}
 
 
 @use_case(
@@ -295,7 +512,9 @@ class PutCssVector(FlowFileTransform):
 
 
 def _redact(message, secrets):
-    for secret in secrets:
+    if isinstance(secrets, str):
+        secrets = (secrets,)
+    for secret in secrets or ():
         if secret:
             message = message.replace(secret, "***")
     return message

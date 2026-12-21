@@ -108,7 +108,7 @@ def test_property_names_defaults_and_sensitivity():
     assert getattr(props["API Key"], "default_value", None) is None
     assert props["Model"].default_value == "text-embedding-3-large"
     assert props["Deployment"].default_value == "cemea-hol-text-embedding-3-large"
-    assert props["API Version"].default_value == "2024-12-01-preview"
+    assert props["API Version"].default_value == "2024-02-01"
     assert getattr(props["Azure OpenAI Endpoint"], "default_value", None) is None
     assert "https://cemea-demo.openai.azure.com/" in props["Azure OpenAI Endpoint"].description
     assert props["Password"].sensitive is True
@@ -191,6 +191,17 @@ def test_openai_provider_keeps_the_openai_client():
     assert service.embed_query("hello") == [0.0, 0.25]
     assert FakeOpenAI.created[0].calls[0]["model"] == "text-embedding-3-large"
     assert FakeOpenAI.created[0].calls[0]["dimensions"] == 768
+
+
+def test_embeddings_create_receives_embedding_size_as_dimensions():
+    service = create_embedding_service(FakeContext(AZURE_VALUES))
+    service.embed_documents(["ping"])
+    assert FakeAzure.created[-1].calls[-1]["dimensions"] == 768
+
+    custom = dict(AZURE_VALUES, **{"Embedding Size": "256"})
+    service = create_embedding_service(FakeContext(custom))
+    service.embed_documents(["ping"])
+    assert FakeAzure.created[-1].calls[-1]["dimensions"] == 256
 
 
 def test_embedding_errors_redact_the_api_key():

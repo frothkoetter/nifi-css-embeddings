@@ -78,6 +78,8 @@ class ProviderEmbeddings:
                 chunk = documents[start:start + EMBEDDING_BATCH_SIZE]
                 if not chunk:
                     continue
+                # dimensions is ignored by Azure api-version 2023-05-15.
+                # 2024-02-01 is the minimum that returns this length.
                 response = self._client.embeddings.create(
                     model=self.model,
                     input=chunk,
@@ -240,7 +242,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.2.1"
+        version = "1.2.2"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "
@@ -314,8 +316,8 @@ class PutCssVector(FlowFileTransform):
     )
     API_VERSION = PropertyDescriptor(
         name="API Version",
-        description="Azure OpenAI api_version query parameter.",
-        default_value="2024-12-01-preview",
+        description="Azure OpenAI api_version query parameter. Embedding Size is sent as dimensions. API version 2023-05-15 ignores dimensions. 2024-02-01 is the minimum that honors it.",
+        default_value="2024-02-01",
         required=True,
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
         dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, "azureopenai")],

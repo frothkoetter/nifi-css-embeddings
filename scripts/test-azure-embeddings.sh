@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 key = os.environ.get("AZURE_OPENAI_API_KEY", "")
 endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "https://cemea-demo.openai.azure.com/").rstrip("/")
 deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "cemea-hol-text-embedding-3-large")
-api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2023-05-15")
+api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-02-01")
 host = urlsplit(endpoint).hostname or endpoint
 
 
@@ -39,7 +39,11 @@ url = (
     f"{endpoint}/openai/deployments/{quote(deployment, safe='')}/embeddings"
     f"?api-version={quote(api_version, safe='')}"
 )
-body = json.dumps({"input": "ping", "model": "text-embedding-3-large"}).encode()
+body = json.dumps({
+    "input": "ping",
+    "model": "text-embedding-3-large",
+    "dimensions": 768,
+}).encode()
 request = urllib.request.Request(
     url,
     data=body,
@@ -63,6 +67,6 @@ data = payload.get("data") or []
 embedding = data[0].get("embedding") if data else None
 length = len(embedding) if isinstance(embedding, list) else 0
 emit(status, length)
-if status != 200 or length <= 0:
+if status != 200 or length != 768:
     raise SystemExit(1)
 PY

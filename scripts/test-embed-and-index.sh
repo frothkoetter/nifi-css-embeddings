@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Embed "ping" at 768 dimensions and store that vector in CSS. Prints lengths only.
+set -euo pipefail
+
+exec python3 - << 'PY'
+import base64
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import quote, urlsplit
+
+key = os.environ.get("AZURE_OPENAI_API_KEY", "")
+endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "https://cemea-demo.openai.azure.com/").rstrip("/")
+deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "cemea-hol-text-embedding-3-large")
+api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-02-01")
+username = os.environ.get("USERNAME", "")
+password = os.environ.get("PASSWORD", "")
+css_url = os.environ.get(
+    "CSS_URL",
+    "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/",
+).rstrip("/")
+index_name = os.environ.get("CSS_INDEX", "css-embed-test")
+host = urlsplit(endpoint).hostname or endpoint
+dimensions = 768
+context = ssl._create_unverified_context()
+
+
+def scrub(text):
+    for secret in (key, password):
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def emit_azure(status, length):
+    status_text = "" if status is None else str(status)
+    length_text = "" if length is None else str(length)
+    print(f"http_status={status_text}")
+    print(f"vector_length={length_text}")
+
+
+def emit_css(status, length):
+    status_text = "" if status is None else str(status)
+    length_text = "" if length is None else str(length)
+    print(f"css_status={status_text}")
+    print(f"css_vector_length={length_text}")
+
+
+def request(url, method, body=None, timeout=20):
+    token = base64.b64encode(f"{username}:{password}".encode()).decode()
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Basic {token}",
+    }
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
+    try:
+        with opener.open(req, timeout=timeout) as response:
+            raw = response.read().decode()
+            return response.status, raw
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        return exc.code, raw
+
+
+def short_error(raw):
+    text = scrub(raw or "")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            reason = error.get("reason") or error.get("type") or "error"
+            return scrub(str(reason))[:300]
+        message = payload.get("message")
+        if message:
+            return scrub(str(message))[:300]
+    if len(text) > 300 or "[" in text:
+        return "response omitted"
+    return text
+
+
+if not key:
+    emit_azure(None, None)
+    sys.stderr.write("azure: missing AZURE_OPENAI_API_KEY\n")
+    raise SystemExit(1)
+if not username or not password:
+    emit_azure(None, None)
+    sys.stderr.write("css: missing USERNAME or PASSWORD\n")
+    raise SystemExit(1)
+
+azure_url = (
+    f"{endpoint}/openai/deployments/{quote(deployment, safe='')}/embeddings"
+    f"?api-version={quote(api_version, safe='')}"
+)
+azure_body = json.dumps({
+    "input": "ping",
+    "model": "text-embedding-3-large",
+    "dimensions": dimensions,
+}).encode()
+azure_request = urllib.request.Request(
+    azure_url,
+    data=azure_body,
+    headers={"Content-Type": "application/json", "api-key": key},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(azure_request, timeout=30, context=context) as response:
+        azure_status = response.status
+        payload = json.loads(response.read().decode())
+except urllib.error.HTTPError as exc:
+    emit_azure(exc.code, None)
+    raise SystemExit(1)
+except Exception as exc:
+    emit_azure(None, None)
+    sys.stderr.write(scrub(f"azure: {type(exc).__name__}: {exc} host={host}\n"))
+    raise SystemExit(1)
+
+data = payload.get("data") or []
+embedding = data[0].get("embedding") if data else None
+length = len(embedding) if isinstance(embedding, list) else 0
+emit_azure(azure_status, length)
+if azure_status != 200 or length != dimensions:
+    raise SystemExit(1)
+
+index_url = f"{css_url}/{quote(index_name, safe='')}"
+doc_url = f"{index_url}/_doc/ping"
+exists, exists_body = request(index_url, "GET")
+if exists == 404:
+    mapping = {
+        "settings": {"index": {"knn": True}},
+        "mappings": {
+            "properties": {
+                "text": {"type": "text"},
+                "vector_field": {
+                    "type": "knn_vector",
+                    "dimension": dimensions,
+                    "method": {
+                        "name": "hnsw",
+                        "space_type": "l2",
+                        "engine": "lucene",
+                    },
+                },
+            }
+        },
+    }
+    created, created_body = request(index_url, "PUT", mapping)
+    if created != 200:
+        emit_css(created, None)
+        sys.stderr.write(f"css: create index failed: {short_error(created_body)}\n")
+        raise SystemExit(1)
+elif exists != 200:
+    emit_css(exists, None)
+    sys.stderr.write(f"css: index lookup failed: {short_error(exists_body)}\n")
+    raise SystemExit(1)
+
+written, written_body = request(
+    doc_url,
+    "PUT",
+    {"text": "ping", "vector_field": embedding},
+)
+if written not in (200, 201):
+    emit_css(written, None)
+    sys.stderr.write(f"css: index document failed: {short_error(written_body)}\n")
+    raise SystemExit(1)
+
+read_status, read_body = request(doc_url, "GET")
+stored_length = None
+if read_status == 200:
+    try:
+        stored = json.loads(read_body).get("_source", {}).get("vector_field")
+        stored_length = len(stored) if isinstance(stored, list) else 0
+    except json.JSONDecodeError:
+        stored_length = None
+emit_css(read_status, stored_length)
+if read_status != 200 or stored_length != dimensions:
+    raise SystemExit(1)
+PY

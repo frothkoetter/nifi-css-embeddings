@@ -26,7 +26,7 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | --- | --- |
 | Azure OpenAI Endpoint | none; example `https://cemea-demo.openai.azure.com/` |
 | Deployment | `cemea-hol-text-embedding-3-large` |
-| API Version | `2024-12-01-preview` |
+| API Version | `2024-02-01` |
 
 **openai** uses the public OpenAI embeddings API (`OpenAI`) and **Model**.
 
@@ -45,14 +45,14 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | Model | `text-embedding-3-large` | Used when provider is `openai` |
 | Azure OpenAI Endpoint | | Used when provider is `azureopenai` |
 | Deployment | `cemea-hol-text-embedding-3-large` | Used when provider is `azureopenai` |
-| API Version | `2024-12-01-preview` | Azure `api_version` |
+| API Version | `2024-02-01` | Azure `api_version`. `2023-05-15` ignores `dimensions` |
 | HTTP Host | `http://localhost:9200` | CSS / OpenSearch URL |
 | Username | | OpenSearch basic auth |
 | Password | | Sensitive. OpenSearch basic auth |
 | Index Name | | OpenSearch index |
 | Document ID Field Name | | Metadata field used as the document id |
 | Vector Field Name | `vector_field` | `knn_vector` field |
-| Embedding Size | `768` | knn_vector dimension when the index is created |
+| Embedding Size | `768` | Sent as `dimensions` on `embeddings.create`, and used as the knn_vector dimension |
 | Text Field Name | `text` | Field that stores the text |
 | New Index Strategy | `Default index mapping` | `Custom index mapping` exposes the knn settings below |
 | Engine | `nmslib (Non-Metric Space Library)` | Custom mapping. CSS often needs `lucene` |
@@ -86,9 +86,10 @@ Scripts in `scripts/` read secrets from the environment. They take no secret arg
 | `AZURE_OPENAI_ENDPOINT` | `https://cemea-demo.openai.azure.com/` |
 | `AZURE_OPENAI_API_KEY` | none |
 | `AZURE_OPENAI_DEPLOYMENT` | `cemea-hol-text-embedding-3-large` |
-| `AZURE_OPENAI_API_VERSION` | `2023-05-15` |
+| `AZURE_OPENAI_API_VERSION` | `2024-02-01` |
+| `CSS_INDEX` | `css-embed-test` |
 
-`AZURE_OPENAI_API_VERSION` applies only to `scripts/test-azure-embeddings.sh`. The processor property **API Version** still defaults to `2024-12-01-preview`.
+`AZURE_OPENAI_API_VERSION` applies to `scripts/test-azure-embeddings.sh` and `scripts/test-embed-and-index.sh`. The processor property **API Version** defaults to `2024-02-01`. Azure API version `2023-05-15` ignores `dimensions` and returns the model's full vector, 3072 for `text-embedding-3-large`. `2024-02-01` is the minimum that honors `dimensions`.
 
 From the repository root. Use double quotes so the shell expands the variables:
 
@@ -99,14 +100,17 @@ export CSS_URL="https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/trit
 export AZURE_OPENAI_API_KEY="your-key"
 ./scripts/test-css.sh
 ./scripts/test-azure-embeddings.sh
+./scripts/test-embed-and-index.sh
 ./scripts/test-all.sh
 ./scripts/test-nifi-processor.sh
 ```
 
 Port 9200 on the CSS master is VPC-only, so a direct `:9200` request from a Mac times out. The path that works is the Knox gateway on 443. `test-css.sh` defaults `CSS_URL` to `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. It runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "${CSS_URL}"` and `"${CSS_URL}_cat/indices?v"`, with one slash before `_cat`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. Set `CSS_HOST` only for the private VPC path; the script then uses `"https://${CSS_HOST}:9200/"`. On the processor, **HTTP Host** must be that full Knox URL, including `/triton-css/cdp-proxy-api/opensearch`.
 
-`test-azure-embeddings.sh` posts one embedding for the input `ping` and prints the HTTP status and vector length. It does not print the key or the vector.
+`test-azure-embeddings.sh` posts one embedding for the input `ping` with `dimensions` 768 and prints the HTTP status and vector length. It exits non-zero unless the length is 768. It does not print the key or the vector.
 
-`test-all.sh` runs those two checks and prints a summary.
+`test-embed-and-index.sh` does that Azure call, then stores the vector in the Knox CSS index `CSS_INDEX`. It creates the index with a `knn_vector` of dimension 768 when the index is missing, writes one document, reads it back, and prints the stored vector length. It exits non-zero unless the Azure length is 768 and the CSS read returns HTTP 200.
+
+`test-all.sh` runs the CSS reachability check and `test-embed-and-index.sh`, then prints a summary.
 
 `test-nifi-processor.sh` creates `.venv` when it is missing, installs `PutCssVector/requirements.txt` and pytest, and runs `tests/test_nifi_load.py` and `tests/test_put_css_vector.py`. It prints `pass` or `fail` and the `ProcessorDetails.version` loaded from `PutCssVector/PutCssVector.py`. It does not call Azure or CSS and does not need API keys. `python3 -m venv` needs the `python3-venv` package on Debian and Ubuntu.

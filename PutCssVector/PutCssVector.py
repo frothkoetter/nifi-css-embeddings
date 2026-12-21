@@ -221,7 +221,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.0.0"
+        version = "1.1.0"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "

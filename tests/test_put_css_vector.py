@@ -125,6 +125,20 @@ def test_property_names_defaults_and_sensitivity():
     assert props["Model"].dependencies[0].value == "openai"
 
 
+def test_every_property_is_a_class_attribute():
+    import PutCssVector as processor_module
+
+    descriptors = PutCssVector().getPropertyDescriptors()
+    class_values = list(vars(PutCssVector).values())
+    missing = [item.name for item in descriptors if item not in class_values]
+    assert missing == []
+    module_descriptors = [
+        name for name, value in vars(processor_module).items()
+        if type(value).__name__ == "PropertyDescriptor"
+    ]
+    assert module_descriptors == []
+
+
 def test_source_has_no_hardcoded_secret():
     source = "\n".join(
         path.read_text()

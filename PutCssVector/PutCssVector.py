@@ -43,97 +43,6 @@ L1 = ("L1 (Manhattan distance)", "l1")
 LINF = ("L-infinity (chessboard) distance", "linf")
 COSINESIMIL = ("Cosine similarity", "cosinesimil")
 
-EMBEDDINGS_PROVIDER = PropertyDescriptor(
-    name="Embeddings Provider",
-    description="Which service creates embeddings. 'openai' uses the public OpenAI API. 'azureopenai' uses Azure OpenAI.",
-    allowable_values=[OPENAI, AZURE_OPENAI],
-    default_value=AZURE_OPENAI,
-    required=True,
-)
-API_KEY = PropertyDescriptor(
-    name="API Key",
-    description="API key for the selected embeddings provider. Sensitive. It is never hardcoded or written to logs by this processor.",
-    required=True,
-    sensitive=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-)
-MODEL = PropertyDescriptor(
-    name="Model",
-    description="OpenAI embeddings model. Used when Embeddings Provider is openai.",
-    default_value="text-embedding-3-large",
-    required=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, OPENAI)],
-)
-AZURE_OPENAI_ENDPOINT = PropertyDescriptor(
-    name="Azure OpenAI Endpoint",
-    description="Azure OpenAI resource endpoint, for example https://cemea-demo.openai.azure.com/",
-    required=True,
-    validators=[StandardValidators.URL_VALIDATOR],
-    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
-)
-DEPLOYMENT = PropertyDescriptor(
-    name="Deployment",
-    description="Azure OpenAI embeddings deployment name. Sent as the embeddings model when Embeddings Provider is azureopenai.",
-    default_value="cemea-hol-text-embedding-3-large",
-    required=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
-)
-API_VERSION = PropertyDescriptor(
-    name="API Version",
-    description="Azure OpenAI api_version query parameter.",
-    default_value="2024-12-01-preview",
-    required=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-    dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
-)
-HTTP_HOST = PropertyDescriptor(
-    name="HTTP Host",
-    description="URL where OpenSearch is hosted. Point this at Cloudera Semantic Search.",
-    default_value="http://localhost:9200",
-    required=True,
-    validators=[StandardValidators.URL_VALIDATOR],
-    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
-)
-USERNAME = PropertyDescriptor(
-    name="Username",
-    description="The username to use for authenticating to OpenSearch server",
-    required=False,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-)
-PASSWORD = PropertyDescriptor(
-    name="Password",
-    description="The password to use for authenticating to OpenSearch server",
-    required=False,
-    sensitive=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-)
-INDEX_NAME = PropertyDescriptor(
-    name="Index Name",
-    description="The name of the OpenSearch index.",
-    sensitive=False,
-    required=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
-)
-VECTOR_FIELD = PropertyDescriptor(
-    name="Vector Field Name",
-    description="The name of field in the document where the embeddings are stored. This field need to be a 'knn_vector' typed field.",
-    default_value="vector_field",
-    required=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
-)
-TEXT_FIELD = PropertyDescriptor(
-    name="Text Field Name",
-    description="The name of field in the document where the text is stored.",
-    default_value="text",
-    required=True,
-    validators=[StandardValidators.NON_EMPTY_VALIDATOR],
-    expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
-)
-
 # Stay under the embeddings request size limit.
 EMBEDDING_BATCH_SIZE = 128
 
@@ -171,21 +80,21 @@ class ProviderEmbeddings:
 
 def create_embedding_service(context):
     """Build the embeddings client selected by Embeddings Provider."""
-    provider = context.getProperty(EMBEDDINGS_PROVIDER).getValue()
-    api_key = context.getProperty(API_KEY).getValue()
+    provider = context.getProperty(PutCssVector.EMBEDDINGS_PROVIDER).getValue()
+    api_key = context.getProperty(PutCssVector.API_KEY).getValue()
     if not api_key:
         raise ValueError("API Key is required")
 
     if provider == OPENAI:
-        model = context.getProperty(MODEL).getValue()
+        model = context.getProperty(PutCssVector.MODEL).getValue()
         if not model:
             raise ValueError("Model is required when Embeddings Provider is openai")
         return ProviderEmbeddings(OPENAI, _openai_client(api_key), model, api_key)
 
     if provider == AZURE_OPENAI:
-        endpoint = context.getProperty(AZURE_OPENAI_ENDPOINT).getValue()
-        deployment = context.getProperty(DEPLOYMENT).getValue()
-        api_version = context.getProperty(API_VERSION).getValue()
+        endpoint = context.getProperty(PutCssVector.AZURE_OPENAI_ENDPOINT).getValue()
+        deployment = context.getProperty(PutCssVector.DEPLOYMENT).getValue()
+        api_version = context.getProperty(PutCssVector.API_VERSION).getValue()
         if not endpoint:
             raise ValueError("Azure OpenAI Endpoint is required when Embeddings Provider is azureopenai")
         if not deployment:
@@ -218,8 +127,8 @@ def _azure_client(api_key, azure_endpoint, api_version):
 
 def create_authentication_params(context):
     """Build the OpenSearch client auth kwargs used by PutOpenSearchVector."""
-    username = context.getProperty(USERNAME).getValue()
-    password = context.getProperty(PASSWORD).getValue()
+    username = context.getProperty(PutCssVector.USERNAME).getValue()
+    password = context.getProperty(PutCssVector.PASSWORD).getValue()
 
     params = {"verify_certs": "true"}
 
@@ -326,11 +235,101 @@ class PutCssVector(FlowFileTransform):
     DEFAULT_INDEX_MAPPING = "Default index mapping"
     CUSTOM_INDEX_MAPPING = "Custom index mapping"
 
+    EMBEDDINGS_PROVIDER = PropertyDescriptor(
+        name="Embeddings Provider",
+        description="Which service creates embeddings. 'openai' uses the public OpenAI API. 'azureopenai' uses Azure OpenAI.",
+        allowable_values=[OPENAI, AZURE_OPENAI],
+        default_value=AZURE_OPENAI,
+        required=True,
+    )
+    API_KEY = PropertyDescriptor(
+        name="API Key",
+        description="API key for the selected embeddings provider. Sensitive. It is never hardcoded or written to logs by this processor.",
+        required=True,
+        sensitive=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    )
+    MODEL = PropertyDescriptor(
+        name="Model",
+        description="OpenAI embeddings model. Used when Embeddings Provider is openai.",
+        default_value="text-embedding-3-large",
+        required=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, OPENAI)],
+    )
+    AZURE_OPENAI_ENDPOINT = PropertyDescriptor(
+        name="Azure OpenAI Endpoint",
+        description="Azure OpenAI resource endpoint, for example https://cemea-demo.openai.azure.com/",
+        required=True,
+        validators=[StandardValidators.URL_VALIDATOR],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+    )
+    DEPLOYMENT = PropertyDescriptor(
+        name="Deployment",
+        description="Azure OpenAI embeddings deployment name. Sent as the embeddings model when Embeddings Provider is azureopenai.",
+        default_value="cemea-hol-text-embedding-3-large",
+        required=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+    )
+    API_VERSION = PropertyDescriptor(
+        name="API Version",
+        description="Azure OpenAI api_version query parameter.",
+        default_value="2024-12-01-preview",
+        required=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        dependencies=[PropertyDependency(EMBEDDINGS_PROVIDER, AZURE_OPENAI)],
+    )
+    HTTP_HOST = PropertyDescriptor(
+        name="HTTP Host",
+        description="URL where OpenSearch is hosted. Point this at Cloudera Semantic Search.",
+        default_value="http://localhost:9200",
+        required=True,
+        validators=[StandardValidators.URL_VALIDATOR],
+        expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+    )
+    USERNAME = PropertyDescriptor(
+        name="Username",
+        description="The username to use for authenticating to OpenSearch server",
+        required=False,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    )
+    PASSWORD = PropertyDescriptor(
+        name="Password",
+        description="The password to use for authenticating to OpenSearch server",
+        required=False,
+        sensitive=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+    )
+    INDEX_NAME = PropertyDescriptor(
+        name="Index Name",
+        description="The name of the OpenSearch index.",
+        sensitive=False,
+        required=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+    )
     DOC_ID_FIELD_NAME = PropertyDescriptor(
         name="Document ID Field Name",
         description="Specifies the name of the field in the 'metadata' element of each document where the document's ID can be found. "
                     "If not specified, an ID will be generated based on the FlowFile's filename and a one-up number.",
         required=False,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+    )
+    VECTOR_FIELD = PropertyDescriptor(
+        name="Vector Field Name",
+        description="The name of field in the document where the embeddings are stored. This field need to be a 'knn_vector' typed field.",
+        default_value="vector_field",
+        required=True,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+    )
+    TEXT_FIELD = PropertyDescriptor(
+        name="Text Field Name",
+        description="The name of field in the document where the text is stored.",
+        default_value="text",
+        required=True,
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
         expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
     )
@@ -447,8 +446,8 @@ class PutCssVector(FlowFileTransform):
 
     def transform(self, context, flowfile):
         secrets = (
-            context.getProperty(API_KEY).getValue(),
-            context.getProperty(PASSWORD).getValue(),
+            context.getProperty(self.API_KEY).getValue(),
+            context.getProperty(self.PASSWORD).getValue(),
         )
         try:
             return self._transform(context, flowfile)
@@ -460,11 +459,11 @@ class PutCssVector(FlowFileTransform):
             raise RuntimeError("Processor is not scheduled")
 
         file_name = flowfile.getAttribute("filename")
-        http_host = context.getProperty(HTTP_HOST).evaluateAttributeExpressions(flowfile).getValue()
-        index_name = context.getProperty(INDEX_NAME).evaluateAttributeExpressions(flowfile).getValue()
+        http_host = context.getProperty(self.HTTP_HOST).evaluateAttributeExpressions(flowfile).getValue()
+        index_name = context.getProperty(self.INDEX_NAME).evaluateAttributeExpressions(flowfile).getValue()
         id_field_name = context.getProperty(self.DOC_ID_FIELD_NAME).evaluateAttributeExpressions(flowfile).getValue()
-        vector_field = context.getProperty(VECTOR_FIELD).evaluateAttributeExpressions(flowfile).getValue()
-        text_field = context.getProperty(TEXT_FIELD).evaluateAttributeExpressions(flowfile).getValue()
+        vector_field = context.getProperty(self.VECTOR_FIELD).evaluateAttributeExpressions(flowfile).getValue()
+        text_field = context.getProperty(self.TEXT_FIELD).evaluateAttributeExpressions(flowfile).getValue()
         new_index_strategy = context.getProperty(self.NEW_INDEX_STRATEGY).evaluateAttributeExpressions().getValue()
 
         params = {"vector_field": vector_field, "text_field": text_field}

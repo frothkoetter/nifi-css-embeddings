@@ -33,14 +33,22 @@ password = os.environ.get("PASSWORD", "")
 css_token = _normalize_token(os.environ.get("CSS_TOKEN", ""))
 print(f"CSS_TOKEN={'yes' if css_token else 'no'}")
 print(f"token_len={len(css_token)}")
-basic_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch"
-token_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch"
-if os.environ.get("CSS_URL"):
-    css_url = os.environ["CSS_URL"].rstrip("/")
-elif css_token:
-    css_url = token_css_url
+basic_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/"
+token_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/"
+exported_css_url = os.environ.get("CSS_URL", "")
+if css_token:
+    if "cdp-proxy-token" in exported_css_url:
+        css_url = exported_css_url
+        url_source = "CSS_URL"
+    else:
+        css_url = token_css_url
+        url_source = "default"
+elif exported_css_url:
+    css_url = exported_css_url
+    url_source = "CSS_URL"
 else:
     css_url = basic_css_url
+    url_source = "default"
 if css_token:
     print("auth=bearer")
 else:
@@ -74,6 +82,10 @@ def public_url(url):
     if parts.port:
         host_text = f"{host_text}:{parts.port}"
     return urlunsplit((parts.scheme, host_text, parts.path, "", ""))
+
+
+print(f"url_source={url_source}")
+print(f"url={scrub(public_url(css_url))}")
 
 
 def response_body(raw):
@@ -180,7 +192,7 @@ emit_azure(azure_status, length)
 if azure_status != 200 or length != dimensions:
     raise SystemExit(1)
 
-index_url = f"{css_url}/{quote(index_name, safe='')}"
+index_url = f"{css_url.rstrip('/')}/{quote(index_name, safe='')}"
 doc_url = f"{index_url}/_doc/ping"
 exists, exists_body, exists_www = request(index_url, "GET")
 if exists != 200:

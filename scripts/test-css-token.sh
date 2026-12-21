@@ -25,8 +25,17 @@ fi
 echo "token_set=yes"
 echo "token_len=${#CSS_TOKEN}"
 
-CSS_URL="${CSS_URL:-https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/}"
-css_base="${CSS_URL%/}/"
+TOKEN_CSS_URL="https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/"
+if [[ -n "${CSS_URL:-}" && "${CSS_URL}" == *cdp-proxy-token* ]]; then
+  css_base="${CSS_URL%/}/"
+  url_source="CSS_URL"
+else
+  css_base="${TOKEN_CSS_URL}"
+  url_source="default"
+fi
+safe_url="${css_base//${CSS_TOKEN}/[REDACTED]}"
+echo "url_source=${url_source}"
+echo "url=${safe_url}"
 failed=0
 auth_mode=""
 

@@ -79,9 +79,10 @@ Scripts in `scripts/` read secrets from the environment. They take no secret arg
 
 | Variable | Default |
 | --- | --- |
-| `CSS_URL` | `https://triton-css-master0.se-sandb.a465-9q4k.cloudera.site:9200` |
-| `CSS_USER` | none |
-| `CSS_PASSWORD` | none |
+| `USERNAME` | none |
+| `PASSWORD` | none |
+| `CSS_HOST` | none. Hostname only. The script builds `https://${CSS_HOST}:9200/` |
+| `CSS_URL` | none. Optional full URL. Used when set, instead of `CSS_HOST` |
 | `AZURE_OPENAI_ENDPOINT` | `https://cemea-demo.openai.azure.com/` |
 | `AZURE_OPENAI_API_KEY` | none |
 | `AZURE_OPENAI_DEPLOYMENT` | `cemea-hol-text-embedding-3-large` |
@@ -89,17 +90,20 @@ Scripts in `scripts/` read secrets from the environment. They take no secret arg
 
 `AZURE_OPENAI_API_VERSION` applies only to `scripts/test-azure-embeddings.sh`. The processor property **API Version** still defaults to `2024-12-01-preview`.
 
-From the repository root:
+From the repository root. Use double quotes so the shell expands the variables:
 
 ```bash
-export CSS_USER CSS_PASSWORD AZURE_OPENAI_API_KEY
+export USERNAME="your-user"
+export PASSWORD="your-password"
+export CSS_HOST="triton-css-master2.se-sandb.a465-9q4k.cloudera.site"
+export AZURE_OPENAI_API_KEY="your-key"
 ./scripts/test-css.sh
 ./scripts/test-azure-embeddings.sh
 ./scripts/test-all.sh
 ./scripts/test-nifi-processor.sh
 ```
 
-`test-css.sh` uses `curl -vk --max-time 20` for `GET /` and `GET /_cat/indices?v` with basic auth. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure.
+`test-css.sh` runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "https://${CSS_HOST}:9200/"` and the same request for `/_cat/indices?v`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. `CSS_HOST` is a hostname only, with no scheme and no port. Port `9200` is added inside the script. Set `CSS_URL` when you already have a full URL.
 
 `test-azure-embeddings.sh` posts one embedding for the input `ping` and prints the HTTP status and vector length. It does not print the key or the vector.
 

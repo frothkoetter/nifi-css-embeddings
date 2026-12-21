@@ -1,36 +1,30 @@
 #!/usr/bin/env bash
 # GET the CSS root and index list. Secrets come from the environment only.
+# CSS_HOST is the hostname only, for example:
+# triton-css-master2.se-sandb.a465-9q4k.cloudera.site
+# The script builds "https://${CSS_HOST}:9200/". Set CSS_URL to use a full URL instead.
 set -euo pipefail
 
-CSS_URL="${CSS_URL:-https://triton-css-master0.se-sandb.a465-9q4k.cloudera.site:9200}"
-CSS_URL="${CSS_URL%/}"
-
-if [[ -z "${CSS_USER:-}" || -z "${CSS_PASSWORD:-}" ]]; then
-  echo "error missing CSS_USER or CSS_PASSWORD"
+if [[ -z "${USERNAME:-}" ]]; then
+  echo "error: USERNAME is empty"
+  exit 1
+fi
+if [[ -z "${PASSWORD:-}" ]]; then
+  echo "error: PASSWORD is empty"
   exit 1
 fi
 
-authfile=$(mktemp)
-chmod 600 "$authfile"
-cleanup() {
-  rm -f "$authfile"
-}
-trap cleanup EXIT
-
-python3 - "$authfile" << 'PY'
-import os
-import sys
-
-user = os.environ["CSS_USER"]
-password = os.environ["CSS_PASSWORD"]
-
-def esc(value):
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-
-path = sys.argv[1]
-with open(path, "w", encoding="utf-8") as handle:
-    handle.write(f'user = "{esc(user)}:{esc(password)}"\n')
-PY
+if [[ -n "${CSS_URL:-}" ]]; then
+  css_url="${CSS_URL%/}"
+elif [[ -z "${CSS_HOST:-}" ]]; then
+  echo "error: CSS_HOST is empty"
+  exit 1
+elif [[ "${CSS_HOST}" == *":"* || "${CSS_HOST}" == *"/"* || "${CSS_HOST}" == *" "* ]]; then
+  echo "error: CSS_HOST must be a hostname only, with no scheme or port"
+  exit 1
+else
+  css_url="https://${CSS_HOST}:9200"
+fi
 
 request() {
   local path="$1"
@@ -38,11 +32,11 @@ request() {
   err=$(mktemp)
   set +e
   code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
-    --write-out '%{http_code}' --config "$authfile" "${CSS_URL}${path}" 2>"$err")
+    --write-out '%{http_code}' -u "${USERNAME}:${PASSWORD}" "${css_url}${path}" 2>"$err")
   rc=$?
   set -e
   if [[ -s "$err" ]]; then
-    grep -v -F -e "Authorization:" -e "$CSS_PASSWORD" "$err" >&2 || true
+    grep -v -F -e "Authorization:" -e "$PASSWORD" "$err" >&2 || true
   fi
   rm -f "$err"
   if [[ ! "$code" =~ ^[0-9]+$ ]]; then

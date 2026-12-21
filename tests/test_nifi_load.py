@@ -189,7 +189,7 @@ def test_nifi_exec_loads_every_property():
                 sys.modules[name] = previous
 
     cls = module.PutCssVector
-    assert cls.ProcessorDetails.version == "1.2.0"
+    assert cls.ProcessorDetails.version == "1.2.1"
 
     returned = cls().getPropertyDescriptors()
     class_descriptors = [

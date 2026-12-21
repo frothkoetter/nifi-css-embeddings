@@ -317,6 +317,49 @@ def test_transform_redacts_opensearch_password():
     assert "***" in message
 
 
+def test_embeddings_connection_error_names_azure_host():
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+
+    def explode(**kwargs):
+        raise ConnectionError("RemoteDisconnected")
+
+    FakeAzure.created[0].embeddings.create = explode
+    flowfile = FakeFlowFile(json.dumps({"text": "ping", "metadata": {"id": "a-1"}}) + "\n")
+    with pytest.raises(RuntimeError) as caught:
+        processor.transform(context, flowfile)
+    message = str(caught.value)
+    assert message.startswith("embeddings")
+    assert "cemea-demo.openai.azure.com" in message
+    assert "azure-secret" not in message
+    assert OpenSearchVectorSearch.instances == []
+
+
+def test_opensearch_connection_error_names_http_host():
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+    original = OpenSearchVectorSearch.add_texts
+
+    def explode(self, **kwargs):
+        raise ConnectionError("RemoteDisconnected")
+
+    OpenSearchVectorSearch.add_texts = explode
+    flowfile = FakeFlowFile(json.dumps({"text": "ping", "metadata": {"id": "a-1"}}) + "\n")
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            processor.transform(context, flowfile)
+    finally:
+        OpenSearchVectorSearch.add_texts = original
+    message = str(caught.value)
+    assert message.startswith("opensearch")
+    assert "https://css.example:9200" in message
+    assert "docs" in message
+    assert "css-secret" not in message
+    assert "azure-secret" not in message
+
+
 def test_empty_flowfile_does_not_call_opensearch():
     processor = PutCssVector()
     context = FakeContext(AZURE_VALUES)

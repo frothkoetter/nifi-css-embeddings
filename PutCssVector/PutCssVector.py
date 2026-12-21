@@ -24,6 +24,7 @@ so the embedding and OpenSearch helpers live here instead of local modules.
 """
 
 import json
+from urllib.parse import urlsplit, urlunsplit
 
 from nifiapi.documentation import use_case
 from nifiapi.flowfiletransform import FlowFileTransform, FlowFileTransformResult
@@ -50,19 +51,28 @@ EMBEDDING_BATCH_SIZE = 128
 class ProviderEmbeddings:
     """LangChain-compatible embeddings object (embed_documents / embed_query)."""
 
-    def __init__(self, provider, client, model, api_key, embedding_size):
+    def __init__(self, provider, client, model, api_key, embedding_size, endpoint_host):
         self.provider = provider
         self._client = client
         self.model = model
         self._api_key = api_key
         self.embedding_size = embedding_size
+        self.endpoint_host = endpoint_host
+        self._cached_documents = None
+        self._cached_vectors = None
 
     def __repr__(self):
         return f"ProviderEmbeddings(provider={self.provider!r}, model={self.model!r})"
 
+    def clear_cache(self):
+        self._cached_documents = None
+        self._cached_vectors = None
+
     def embed_documents(self, texts):
-        vectors = []
         documents = list(texts)
+        if self._cached_documents == documents and self._cached_vectors is not None:
+            return list(self._cached_vectors)
+        vectors = []
         try:
             for start in range(0, len(documents), EMBEDDING_BATCH_SIZE):
                 chunk = documents[start:start + EMBEDDING_BATCH_SIZE]
@@ -76,7 +86,12 @@ class ProviderEmbeddings:
                 ordered = sorted(response.data, key=lambda item: item.index)
                 vectors.extend(item.embedding for item in ordered)
         except Exception as exc:
-            raise RuntimeError(_redact(str(exc), self._api_key)) from None
+            detail = _failure_text(exc)
+            raise RuntimeError(
+                f"embeddings {self.provider} {self.endpoint_host}: {_redact(detail, self._api_key)}"
+            ) from None
+        self._cached_documents = documents
+        self._cached_vectors = vectors
         return vectors
 
     def embed_query(self, text):
@@ -95,7 +110,9 @@ def create_embedding_service(context):
         model = context.getProperty(PutCssVector.MODEL).getValue()
         if not model:
             raise ValueError("Model is required when Embeddings Provider is openai")
-        return ProviderEmbeddings(OPENAI, _openai_client(api_key), model, api_key, embedding_size)
+        return ProviderEmbeddings(
+            OPENAI, _openai_client(api_key), model, api_key, embedding_size, "api.openai.com"
+        )
 
     if provider == AZURE_OPENAI:
         endpoint = context.getProperty(PutCssVector.AZURE_OPENAI_ENDPOINT).getValue()
@@ -108,7 +125,9 @@ def create_embedding_service(context):
         if not api_version:
             raise ValueError("API Version is required when Embeddings Provider is azureopenai")
         client = _azure_client(api_key, endpoint, api_version)
-        return ProviderEmbeddings(AZURE_OPENAI, client, deployment, api_key, embedding_size)
+        return ProviderEmbeddings(
+            AZURE_OPENAI, client, deployment, api_key, embedding_size, _endpoint_host(endpoint)
+        )
 
     raise ValueError(f"Unsupported Embeddings Provider: {provider}")
 
@@ -175,17 +194,17 @@ def parse_documents(json_lines, id_field_name, file_name):
         try:
             doc = json.loads(line)
         except Exception as exc:
-            raise ValueError(f"Could not parse line {i} as JSON") from exc
+            raise ValueError(f"parse line {i}: could not parse JSON") from exc
 
         if not isinstance(doc, dict):
-            raise ValueError(f"Line {i} must be a JSON object")
+            raise ValueError(f"parse line {i}: must be a JSON object")
 
         text = doc.get("text")
         metadata = doc.get("metadata")
         if not isinstance(text, str):
-            raise ValueError(f"Line {i} is missing a string 'text' field")
+            raise ValueError(f"parse line {i}: missing a string 'text' field")
         if not isinstance(metadata, dict):
-            raise ValueError(f"Line {i} is missing a 'metadata' object")
+            raise ValueError(f"parse line {i}: missing a 'metadata' object")
 
         texts.append(text)
         filtered_metadata = {key: value for key, value in metadata.items() if value is not None}
@@ -221,7 +240,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.2.0"
+        version = "1.2.1"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "
@@ -501,6 +520,10 @@ class PutCssVector(FlowFileTransform):
             raise RuntimeError(_redact(str(exc), secrets)) from None
 
     def _transform(self, context, flowfile):
+        secrets = (
+            context.getProperty(self.API_KEY).getValue(),
+            context.getProperty(self.PASSWORD).getValue(),
+        )
         if self.embeddings is None:
             raise RuntimeError("Processor is not scheduled")
 
@@ -537,25 +560,44 @@ class PutCssVector(FlowFileTransform):
             params["m"] = m
 
         json_lines = flowfile.getContentsAsBytes().decode()
-        parsed_documents = parse_documents(json_lines, id_field_name, file_name)
+        try:
+            parsed_documents = parse_documents(json_lines, id_field_name, file_name)
+        except ValueError as exc:
+            raise RuntimeError(_redact(str(exc), secrets)) from None
         if not parsed_documents["texts"]:
             return FlowFileTransformResult(relationship="success")
 
+        try:
+            self.embeddings.embed_documents(parsed_documents["texts"])
+        except Exception as exc:
+            raise RuntimeError(_redact(str(exc), secrets)) from None
+
         from langchain.vectorstores import OpenSearchVectorSearch
 
-        vectorstore = OpenSearchVectorSearch(
-            opensearch_url=http_host,
-            index_name=index_name,
-            embedding_function=self.embeddings,
-            **params,
-        )
-        vectorstore.add_texts(
-            texts=parsed_documents["texts"],
-            metadatas=parsed_documents["metadatas"],
-            ids=parsed_documents["ids"],
-            bulk_size=len(parsed_documents["texts"]),
-            **params,
-        )
+        try:
+            vectorstore = OpenSearchVectorSearch(
+                opensearch_url=http_host,
+                index_name=index_name,
+                embedding_function=self.embeddings,
+                **params,
+            )
+            vectorstore.add_texts(
+                texts=parsed_documents["texts"],
+                metadatas=parsed_documents["metadatas"],
+                ids=parsed_documents["ids"],
+                bulk_size=len(parsed_documents["texts"]),
+                **params,
+            )
+        except Exception as exc:
+            message = str(exc)
+            if message.startswith("embeddings "):
+                raise RuntimeError(_redact(message, secrets)) from None
+            detail = _redact(_failure_text(exc), secrets)
+            raise RuntimeError(
+                f"opensearch {_public_url(http_host)} index {index_name}: {detail}"
+            ) from None
+        finally:
+            self.embeddings.clear_cache()
         return FlowFileTransformResult(relationship="success")
 
 
@@ -566,3 +608,28 @@ def _redact(message, secrets):
         if secret:
             message = message.replace(secret, "***")
     return message
+
+
+def _failure_text(exc):
+    detail = str(exc).strip()
+    if detail:
+        return f"{type(exc).__name__}: {detail}"
+    return type(exc).__name__
+
+
+def _endpoint_host(endpoint):
+    parts = urlsplit(endpoint or "")
+    return parts.hostname or endpoint
+
+
+def _public_url(url):
+    """HTTP Host without userinfo or query, so credentials are not copied into the bulletin."""
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    if not parts.hostname:
+        return url
+    host = parts.hostname
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))

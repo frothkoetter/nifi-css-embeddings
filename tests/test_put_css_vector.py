@@ -253,6 +253,18 @@ def test_transform_writes_embeddings_to_opensearch():
     assert store.added["http_auth"] == ("css-user", "css-secret")
 
 
+def test_http_host_path_prefix_is_passed_to_opensearch():
+    knox_url = "https://css.example/triton-css/cdp-proxy-api/opensearch/"
+    processor = PutCssVector()
+    context = FakeContext(dict(AZURE_VALUES, **{"HTTP Host": knox_url}))
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+
+    processor.transform(context, flowfile)
+
+    assert OpenSearchVectorSearch.instances[0].kwargs["opensearch_url"] == knox_url
+
+
 def test_custom_index_mapping_passes_lucene_settings():
     values = dict(AZURE_VALUES, **{
         "New Index Strategy": "Custom index mapping",

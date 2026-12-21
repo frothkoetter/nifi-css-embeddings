@@ -63,7 +63,7 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | EF Construction | `512` | Custom mapping |
 | M | `16` | Custom mapping. Integer from 2 to 100 |
 
-Point **HTTP Host** at the Cloudera Semantic Search OpenSearch endpoint and set **Username** and **Password** when that endpoint requires basic auth. Existing indexes are updated in place. A missing index is created. If creation fails because `nmslib` is not available, set **New Index Strategy** to `Custom index mapping` and **Engine** to `lucene`.
+Point **HTTP Host** at the Cloudera Semantic Search OpenSearch endpoint and set **Username** and **Password** when that endpoint requires basic auth. Port 9200 on the CSS master is VPC-only. From a Mac or NiFi, set **HTTP Host** to the full Knox URL, including the path, for example `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. The processor passes that value through as the OpenSearch URL. Existing indexes are updated in place. A missing index is created. If creation fails because `nmslib` is not available, set **New Index Strategy** to `Custom index mapping` and **Engine** to `lucene`.
 
 ## Tests
 
@@ -81,8 +81,8 @@ Scripts in `scripts/` read secrets from the environment. They take no secret arg
 | --- | --- |
 | `USERNAME` | none |
 | `PASSWORD` | none |
-| `CSS_HOST` | none. Hostname only. The script builds `https://${CSS_HOST}:9200/` |
-| `CSS_URL` | none. Optional full URL. Used when set, instead of `CSS_HOST` |
+| `CSS_URL` | `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/` |
+| `CSS_HOST` | none. Optional hostname only. Used only when `CSS_URL` is unset, as `https://${CSS_HOST}:9200/` |
 | `AZURE_OPENAI_ENDPOINT` | `https://cemea-demo.openai.azure.com/` |
 | `AZURE_OPENAI_API_KEY` | none |
 | `AZURE_OPENAI_DEPLOYMENT` | `cemea-hol-text-embedding-3-large` |
@@ -95,7 +95,7 @@ From the repository root. Use double quotes so the shell expands the variables:
 ```bash
 export USERNAME="your-user"
 export PASSWORD="your-password"
-export CSS_HOST="triton-css-master2.se-sandb.a465-9q4k.cloudera.site"
+export CSS_URL="https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/"
 export AZURE_OPENAI_API_KEY="your-key"
 ./scripts/test-css.sh
 ./scripts/test-azure-embeddings.sh
@@ -103,7 +103,7 @@ export AZURE_OPENAI_API_KEY="your-key"
 ./scripts/test-nifi-processor.sh
 ```
 
-`test-css.sh` runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "https://${CSS_HOST}:9200/"` and the same request for `/_cat/indices?v`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. `CSS_HOST` is a hostname only, with no scheme and no port. Port `9200` is added inside the script. Set `CSS_URL` when you already have a full URL.
+Port 9200 on the CSS master is VPC-only, so a direct `:9200` request from a Mac times out. The path that works is the Knox gateway on 443. `test-css.sh` defaults `CSS_URL` to `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. It runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "${CSS_URL}"` and `"${CSS_URL}_cat/indices?v"`, with one slash before `_cat`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. Set `CSS_HOST` only for the private VPC path; the script then uses `"https://${CSS_HOST}:9200/"`. On the processor, **HTTP Host** must be that full Knox URL, including `/triton-css/cdp-proxy-api/opensearch`.
 
 `test-azure-embeddings.sh` posts one embedding for the input `ping` and prints the HTTP status and vector length. It does not print the key or the vector.
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # GET the CSS root and index list. Secrets come from the environment only.
-# CSS_HOST is the hostname only, for example:
-# triton-css-master2.se-sandb.a465-9q4k.cloudera.site
-# The script builds "https://${CSS_HOST}:9200/". Set CSS_URL to use a full URL instead.
+# Port 9200 is VPC-only. The documented path is CSS_URL, the Knox gateway.
+# If CSS_HOST is set and CSS_URL is not, this uses "https://${CSS_HOST}:9200/".
 set -euo pipefail
+
+DEFAULT_CSS_URL="https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/"
 
 if [[ -z "${USERNAME:-}" ]]; then
   echo "error: USERNAME is empty"
@@ -14,33 +15,27 @@ if [[ -z "${PASSWORD:-}" ]]; then
   exit 1
 fi
 
-if [[ -z "${CSS_URL:-}" && -z "${CSS_HOST:-}" ]]; then
-  echo "error: CSS_HOST is empty"
-  exit 1
-fi
-if [[ -z "${CSS_URL:-}" && ( "${CSS_HOST}" == *":"* || "${CSS_HOST}" == *"/"* || "${CSS_HOST}" == *" "* ) ]]; then
-  echo "error: CSS_HOST must be a hostname only, with no scheme or port"
-  exit 1
+if [[ -n "${CSS_HOST:-}" && -z "${CSS_URL:-}" ]]; then
+  if [[ "${CSS_HOST}" == *":"* || "${CSS_HOST}" == *"/"* || "${CSS_HOST}" == *" "* ]]; then
+    echo "error: CSS_HOST must be a hostname only, with no scheme or port"
+    exit 1
+  fi
+  css_base="https://${CSS_HOST}:9200/"
+else
+  css_base="${CSS_URL:-${DEFAULT_CSS_URL}}"
+  css_base="${css_base%/}/"
 fi
 
 request() {
-  local path="$1"
+  local url="$1"
   local err rc code
   err=$(mktemp)
   set +e
-  if [[ -n "${CSS_URL:-}" ]]; then
-    code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
-      --write-out '%{http_code}' \
-      -u "${USERNAME}:${PASSWORD}" \
-      "${CSS_URL%/}${path}" \
-      2>"$err")
-  else
-    code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
-      --write-out '%{http_code}' \
-      -u "${USERNAME}:${PASSWORD}" \
-      "https://${CSS_HOST}:9200${path}" \
-      2>"$err")
-  fi
+  code=$(curl -vk --max-time 20 --silent --show-error --output /dev/null \
+    --write-out '%{http_code}' \
+    -u "${USERNAME}:${PASSWORD}" \
+    "${url}" \
+    2>"$err")
   rc=$?
   set -e
   if [[ -s "$err" ]]; then
@@ -74,8 +69,8 @@ finish_http() {
   fi
 }
 
-read -r root_rc root_code < <(request "/")
+read -r root_rc root_code < <(request "${css_base}")
 finish_http "$root_rc" "$root_code"
-read -r cat_rc cat_code < <(request "/_cat/indices?v")
+read -r cat_rc cat_code < <(request "${css_base}_cat/indices?v")
 finish_http "$cat_rc" "$cat_code"
 echo reachable+auth

@@ -50,11 +50,12 @@ EMBEDDING_BATCH_SIZE = 128
 class ProviderEmbeddings:
     """LangChain-compatible embeddings object (embed_documents / embed_query)."""
 
-    def __init__(self, provider, client, model, api_key):
+    def __init__(self, provider, client, model, api_key, embedding_size):
         self.provider = provider
         self._client = client
         self.model = model
         self._api_key = api_key
+        self.embedding_size = embedding_size
 
     def __repr__(self):
         return f"ProviderEmbeddings(provider={self.provider!r}, model={self.model!r})"
@@ -67,7 +68,11 @@ class ProviderEmbeddings:
                 chunk = documents[start:start + EMBEDDING_BATCH_SIZE]
                 if not chunk:
                     continue
-                response = self._client.embeddings.create(model=self.model, input=chunk)
+                response = self._client.embeddings.create(
+                    model=self.model,
+                    input=chunk,
+                    dimensions=self.embedding_size,
+                )
                 ordered = sorted(response.data, key=lambda item: item.index)
                 vectors.extend(item.embedding for item in ordered)
         except Exception as exc:
@@ -84,12 +89,13 @@ def create_embedding_service(context):
     api_key = context.getProperty(PutCssVector.API_KEY).getValue()
     if not api_key:
         raise ValueError("API Key is required")
+    embedding_size = _embedding_size(context)
 
     if provider == OPENAI:
         model = context.getProperty(PutCssVector.MODEL).getValue()
         if not model:
             raise ValueError("Model is required when Embeddings Provider is openai")
-        return ProviderEmbeddings(OPENAI, _openai_client(api_key), model, api_key)
+        return ProviderEmbeddings(OPENAI, _openai_client(api_key), model, api_key, embedding_size)
 
     if provider == AZURE_OPENAI:
         endpoint = context.getProperty(PutCssVector.AZURE_OPENAI_ENDPOINT).getValue()
@@ -102,9 +108,24 @@ def create_embedding_service(context):
         if not api_version:
             raise ValueError("API Version is required when Embeddings Provider is azureopenai")
         client = _azure_client(api_key, endpoint, api_version)
-        return ProviderEmbeddings(AZURE_OPENAI, client, deployment, api_key)
+        return ProviderEmbeddings(AZURE_OPENAI, client, deployment, api_key, embedding_size)
 
     raise ValueError(f"Unsupported Embeddings Provider: {provider}")
+
+
+def _embedding_size(context):
+    """knn_vector dimension OpenSearchVectorSearch writes when it creates an index.
+
+    That mapping sets dimension from the embedding length, so the provider is
+    asked for this many dimensions.
+    """
+    raw = context.getProperty(PutCssVector.EMBEDDING_SIZE).getValue()
+    if raw is None or raw == "":
+        return 768
+    size = int(raw)
+    if size < 1:
+        raise ValueError("Embedding Size must be a positive integer")
+    return size
 
 
 def _openai_client(api_key):
@@ -325,6 +346,14 @@ class PutCssVector(FlowFileTransform):
         validators=[StandardValidators.NON_EMPTY_VALIDATOR],
         expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
     )
+    EMBEDDING_SIZE = PropertyDescriptor(
+        name="Embedding Size",
+        description="Dimension of the knn_vector field when OpenSearchVectorSearch creates an index. "
+                    "The embeddings request uses this size, and the index mapping sets knn_vector.dimension to that length.",
+        default_value="768",
+        required=True,
+        validators=[StandardValidators.POSITIVE_INTEGER_VALIDATOR],
+    )
     TEXT_FIELD = PropertyDescriptor(
         name="Text Field Name",
         description="The name of field in the document where the text is stored.",
@@ -422,6 +451,7 @@ class PutCssVector(FlowFileTransform):
         INDEX_NAME,
         DOC_ID_FIELD_NAME,
         VECTOR_FIELD,
+        EMBEDDING_SIZE,
         TEXT_FIELD,
         NEW_INDEX_STRATEGY,
         ENGINE,

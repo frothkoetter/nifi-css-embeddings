@@ -52,6 +52,7 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | Index Name | | OpenSearch index |
 | Document ID Field Name | | Metadata field used as the document id |
 | Vector Field Name | `vector_field` | `knn_vector` field |
+| Embedding Size | `768` | knn_vector dimension when the index is created |
 | Text Field Name | `text` | Field that stores the text |
 | New Index Strategy | `Default index mapping` | `Custom index mapping` exposes the knn settings below |
 | Engine | `nmslib (Non-Metric Space Library)` | Custom mapping. CSS often needs `lucene` |

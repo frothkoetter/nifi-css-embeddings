@@ -36,6 +36,7 @@ AZURE_VALUES = {
     "Index Name": "docs",
     "Document ID Field Name": "id",
     "Vector Field Name": "vector_field",
+    "Embedding Size": "768",
     "Text Field Name": "text",
     "New Index Strategy": "Default index mapping",
 }
@@ -113,6 +114,7 @@ def test_property_names_defaults_and_sensitivity():
     assert props["Password"].sensitive is True
     assert props["HTTP Host"].default_value == "http://localhost:9200"
     assert props["Vector Field Name"].default_value == "vector_field"
+    assert props["Embedding Size"].default_value == "768"
     assert props["Text Field Name"].default_value == "text"
     assert props["New Index Strategy"].default_value == "Default index mapping"
     assert props["M"].default_value == "16"
@@ -173,6 +175,7 @@ def test_azure_provider_uses_azure_openai_and_key_credential():
     assert client.calls == [{
         "model": "cemea-hol-text-embedding-3-large",
         "input": ["one", "two"],
+        "dimensions": 768,
     }]
 
 
@@ -187,6 +190,7 @@ def test_openai_provider_keeps_the_openai_client():
     assert FakeOpenAI.created[0].kwargs == {"api_key": "openai-secret"}
     assert service.embed_query("hello") == [0.0, 0.25]
     assert FakeOpenAI.created[0].calls[0]["model"] == "text-embedding-3-large"
+    assert FakeOpenAI.created[0].calls[0]["dimensions"] == 768
 
 
 def test_embedding_errors_redact_the_api_key():

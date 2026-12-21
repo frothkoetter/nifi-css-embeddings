@@ -14,6 +14,7 @@ from PutCssVector import (  # noqa: E402
     PutCssVector,
     create_authentication_params,
     create_embedding_service,
+    ensure_bulk_newline,
     parse_documents,
 )
 
@@ -311,6 +312,23 @@ def test_knox_token_configures_bearer_and_keeps_proxy_token_path():
     finally:
         OpenSearchVectorSearch.add_texts = original
     assert "knox-token-sample" not in str(caught.value)
+
+
+def test_bulk_payload_ends_with_newline():
+    assert ensure_bulk_newline('{"index":{}}\n{"text":"ping"}') == '{"index":{}}\n{"text":"ping"}\n'
+    assert ensure_bulk_newline('{"index":{}}\n{"text":"ping"}\n') == '{"index":{}}\n{"text":"ping"}\n'
+    assert ensure_bulk_newline(b'{"index":{}}') == b'{"index":{}}\n'
+
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+    processor.transform(context, flowfile)
+
+    call = OpenSearchVectorSearch.instances[0].client.calls[0]
+    assert call["body"].endswith("\n")
+    assert not call["body"].endswith("\n\n")
+    assert call["headers"]["content-type"] == "application/x-ndjson"
 
 
 def test_http_host_path_prefix_is_passed_to_opensearch():

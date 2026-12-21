@@ -176,6 +176,31 @@ def _bearer_auth(token):
     return auth
 
 
+def ensure_bulk_newline(body):
+    """Bulk NDJSON must end with a newline. Knox drops that byte from application/json."""
+    if isinstance(body, bytes):
+        if body.endswith(b"\n"):
+            return body
+        return body + b"\n"
+    if not isinstance(body, str):
+        body = json.dumps(body)
+    if body.endswith("\n"):
+        return body
+    return body + "\n"
+
+
+def _send_bulk_ndjson(client):
+    """Send bulk with a trailing newline and the NDJSON content type Knox keeps intact."""
+    original = client.bulk
+
+    def bulk(body, *args, **kwargs):
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers["content-type"] = "application/x-ndjson"
+        return original(ensure_bulk_newline(body), *args, headers=headers, **kwargs)
+
+    client.bulk = bulk
+
+
 def create_authentication_params(context):
     """Build the OpenSearch client auth kwargs used by PutOpenSearchVector."""
     params = {"verify_certs": "true"}
@@ -258,7 +283,7 @@ class PutCssVector(FlowFileTransform):
         implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
 
     class ProcessorDetails:
-        version = "1.2.3"
+        version = "1.2.4"
         description = (
             "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
             "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "
@@ -609,6 +634,9 @@ class PutCssVector(FlowFileTransform):
                 embedding_function=self.embeddings,
                 **params,
             )
+            bulk_client = getattr(vectorstore, "client", None)
+            if bulk_client is not None and hasattr(bulk_client, "bulk"):
+                _send_bulk_ndjson(bulk_client)
             vectorstore.add_texts(
                 texts=parsed_documents["texts"],
                 metadatas=parsed_documents["metadatas"],

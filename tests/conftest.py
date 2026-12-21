@@ -122,16 +122,37 @@ sys.modules["azure.core"] = azure_core
 sys.modules["azure.core.credentials"] = azure_credentials
 
 
+class BulkClient:
+    def __init__(self):
+        self.calls = []
+
+    def bulk(self, body, *args, **kwargs):
+        self.calls.append({"body": body, "headers": kwargs.get("headers")})
+        return {"errors": False}
+
+
 class OpenSearchVectorSearch:
     instances = []
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.added = None
+        self.client = BulkClient()
         OpenSearchVectorSearch.instances.append(self)
 
     def add_texts(self, **kwargs):
         self.added = kwargs
+        texts = list(kwargs.get("texts") or [])
+        metadatas = list(kwargs.get("metadatas") or [])
+        ids = list(kwargs.get("ids") or [])
+        lines = []
+        for index, text in enumerate(texts):
+            doc_id = ids[index] if index < len(ids) else str(index)
+            metadata = metadatas[index] if index < len(metadatas) else {}
+            lines.append('{"index":{"_id":"%s"}}' % doc_id)
+            lines.append('{"text":"%s","metadata":%s}' % (text, metadata))
+        # The helper under test must add the newline this body omits.
+        self.client.bulk("\n".join(lines))
         return kwargs.get("ids")
 
 

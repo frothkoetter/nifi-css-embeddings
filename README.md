@@ -79,9 +79,10 @@ Scripts in `scripts/` read secrets from the environment. They take no secret arg
 
 | Variable | Default |
 | --- | --- |
-| `USERNAME` | none |
-| `PASSWORD` | none |
-| `CSS_URL` | `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/` |
+| `USERNAME` | none. Basic auth |
+| `PASSWORD` | none. Basic auth |
+| `CSS_TOKEN` | none. Knox bearer token. Not stored in the repo |
+| `CSS_URL` | basic auth: `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. With `CSS_TOKEN`: `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/` |
 | `CSS_HOST` | none. Optional hostname only. Used only when `CSS_URL` is unset, as `https://${CSS_HOST}:9200/` |
 | `AZURE_OPENAI_ENDPOINT` | `https://cemea-demo.openai.azure.com/` |
 | `AZURE_OPENAI_API_KEY` | none |
@@ -96,8 +97,9 @@ From the repository root. Use double quotes so the shell expands the variables:
 ```bash
 export USERNAME="your-user"
 export PASSWORD="your-password"
-export CSS_URL="https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/"
+export CSS_TOKEN="your-token"
 export AZURE_OPENAI_API_KEY="your-key"
+./scripts/test-css-token.sh
 ./scripts/test-css.sh
 ./scripts/test-azure-embeddings.sh
 ./scripts/test-embed-and-index.sh
@@ -105,11 +107,15 @@ export AZURE_OPENAI_API_KEY="your-key"
 ./scripts/test-nifi-processor.sh
 ```
 
-Port 9200 on the CSS master is VPC-only, so a direct `:9200` request from a Mac times out. The path that works is the Knox gateway on 443. `test-css.sh` defaults `CSS_URL` to `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. It runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "${CSS_URL}"` and `"${CSS_URL}_cat/indices?v"`, with one slash before `_cat`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. Set `CSS_HOST` only for the private VPC path; the script then uses `"https://${CSS_HOST}:9200/"`. On the processor, **HTTP Host** must be that full Knox URL, including `/triton-css/cdp-proxy-api/opensearch`.
+Port 9200 on the CSS master is VPC-only, so a direct `:9200` request from a Mac times out. Basic auth to `cdp-proxy-api` returns 401. The working Knox path is the token API: `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/`.
+
+`test-css-token.sh` reads `CSS_TOKEN` from the environment and runs `curl -sS --max-time 20 -H "Authorization: Bearer ${CSS_TOKEN}"` against that URL and `"${CSS_URL}_cat/indices?v"`. It prints the HTTP status and up to 500 characters of the body. A 401 prints `the token was rejected`. The token is not printed.
+
+`test-css.sh` still uses basic auth. It defaults `CSS_URL` to `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. It runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "${CSS_URL}"` and `"${CSS_URL}_cat/indices?v"`, with one slash before `_cat`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. Set `CSS_HOST` only for the private VPC path; the script then uses `"https://${CSS_HOST}:9200/"`.
 
 `test-azure-embeddings.sh` posts one embedding for the input `ping` with `dimensions` 768 and prints the HTTP status and vector length. It exits non-zero unless the length is 768. It does not print the key or the vector.
 
-`test-embed-and-index.sh` does that Azure call, then stores the vector in the Knox CSS index `CSS_INDEX`. It creates the index with a `knn_vector` of dimension 768 when the index is missing, writes one document, reads it back, and prints the stored vector length. It exits non-zero unless the Azure length is 768 and the CSS read returns HTTP 200.
+`test-embed-and-index.sh` does that Azure call, then stores the vector in the Knox CSS index `CSS_INDEX`. When `CSS_TOKEN` is set it sends `Authorization: Bearer ${CSS_TOKEN}` to the token URL above. When `CSS_TOKEN` is unset it keeps basic auth and prints `basic auth is in use`. It creates the index with a `knn_vector` of dimension 768 when the index is missing, writes one document, reads it back, and prints the stored vector length. It exits non-zero unless the Azure length is 768 and the CSS read returns HTTP 200.
 
 `test-all.sh` runs the CSS reachability check and `test-embed-and-index.sh`, then prints a summary.
 

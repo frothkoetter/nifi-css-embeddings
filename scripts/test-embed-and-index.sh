@@ -16,6 +16,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 print(f"USERNAME={'yes' if os.environ.get('USERNAME') else 'no'}")
 print(f"PASSWORD={'yes' if os.environ.get('PASSWORD') else 'no'}")
 print(f"CSS_URL={'yes' if os.environ.get('CSS_URL') else 'no'}")
+print(f"CSS_TOKEN={'yes' if os.environ.get('CSS_TOKEN') else 'no'}")
 
 key = os.environ.get("AZURE_OPENAI_API_KEY", "")
 endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "https://cemea-demo.openai.azure.com/").rstrip("/")
@@ -23,10 +24,20 @@ deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "cemea-hol-text-embedding
 api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-02-01")
 username = os.environ.get("USERNAME", "")
 password = os.environ.get("PASSWORD", "")
-css_url = os.environ.get(
-    "CSS_URL",
-    "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/",
-).rstrip("/")
+css_token = os.environ.get("CSS_TOKEN", "")
+basic_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch"
+token_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch"
+if os.environ.get("CSS_URL"):
+    css_url = os.environ["CSS_URL"].rstrip("/")
+elif css_token:
+    css_url = token_css_url
+else:
+    css_url = basic_css_url
+if css_token:
+    print("auth=bearer")
+else:
+    print("auth=basic")
+    print("basic auth is in use")
 index_name = os.environ.get("CSS_INDEX", "css-embed-test")
 host = urlsplit(endpoint).hostname or endpoint
 dimensions = 768
@@ -34,7 +45,7 @@ context = ssl._create_unverified_context()
 
 
 def scrub(text):
-    for secret in (key, password):
+    for secret in (key, password, css_token):
         if secret:
             text = text.replace(secret, "[REDACTED]")
     return text
@@ -67,7 +78,10 @@ def report_css(step, url, status, raw):
     print(f"css_status={'' if status is None else status}")
     print(f"body={response_body(raw)}")
     if status == 401:
-        print("basic auth was rejected by Knox")
+        if css_token:
+            print("the token was rejected")
+        else:
+            print("basic auth was rejected by Knox")
 
 
 def emit_azure(status, length):
@@ -85,11 +99,12 @@ def emit_css(status, length):
 
 
 def request(url, method, body=None, timeout=20):
-    token = base64.b64encode(f"{username}:{password}".encode()).decode()
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Basic {token}",
-    }
+    headers = {"Content-Type": "application/json"}
+    if css_token:
+        headers["Authorization"] = f"Bearer {css_token}"
+    else:
+        basic = base64.b64encode(f"{username}:{password}".encode()).decode()
+        headers["Authorization"] = f"Basic {basic}"
     data = None if body is None else json.dumps(body).encode()
     # Auth stays in the header. Userinfo in the URL is not sent or printed.
     req = urllib.request.Request(public_url(url), data=data, headers=headers, method=method)
@@ -109,7 +124,7 @@ if not key:
     emit_azure(None, None)
     sys.stderr.write("azure: missing AZURE_OPENAI_API_KEY\n")
     raise SystemExit(1)
-if not username or not password:
+if not css_token and (not username or not password):
     emit_azure(None, None)
     sys.stderr.write("css: missing USERNAME or PASSWORD\n")
     raise SystemExit(1)

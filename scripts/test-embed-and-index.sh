@@ -16,7 +16,13 @@ from urllib.parse import quote, urlsplit, urlunsplit
 print(f"USERNAME={'yes' if os.environ.get('USERNAME') else 'no'}")
 print(f"PASSWORD={'yes' if os.environ.get('PASSWORD') else 'no'}")
 print(f"CSS_URL={'yes' if os.environ.get('CSS_URL') else 'no'}")
-print(f"CSS_TOKEN={'yes' if os.environ.get('CSS_TOKEN') else 'no'}")
+def _normalize_token(value):
+    token = (value or "").strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+        token = token[1:-1].strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    return token
 
 key = os.environ.get("AZURE_OPENAI_API_KEY", "")
 endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "https://cemea-demo.openai.azure.com/").rstrip("/")
@@ -24,7 +30,9 @@ deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "cemea-hol-text-embedding
 api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-02-01")
 username = os.environ.get("USERNAME", "")
 password = os.environ.get("PASSWORD", "")
-css_token = os.environ.get("CSS_TOKEN", "")
+css_token = _normalize_token(os.environ.get("CSS_TOKEN", ""))
+print(f"CSS_TOKEN={'yes' if css_token else 'no'}")
+print(f"token_len={len(css_token)}")
 basic_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch"
 token_css_url = "https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch"
 if os.environ.get("CSS_URL"):
@@ -72,10 +80,11 @@ def response_body(raw):
     return redact_vectors(scrub(raw or ""))[:500]
 
 
-def report_css(step, url, status, raw):
+def report_css(step, url, status, raw, www=""):
     print(f"step={step}")
     print(f"url={public_url(url)}")
     print(f"css_status={'' if status is None else status}")
+    print(f"WWW-Authenticate={scrub(www or '')}")
     print(f"body={response_body(raw)}")
     if status == 401:
         if css_token:
@@ -98,26 +107,34 @@ def emit_css(status, length):
     print(f"css_vector_length={length_text}")
 
 
-def request(url, method, body=None, timeout=20):
-    headers = {"Content-Type": "application/json"}
-    if css_token:
-        headers["Authorization"] = f"Bearer {css_token}"
-    else:
-        basic = base64.b64encode(f"{username}:{password}".encode()).decode()
-        headers["Authorization"] = f"Basic {basic}"
+def request_once(url, method, body, timeout, authorization):
+    headers = {"Content-Type": "application/json", "Authorization": authorization}
     data = None if body is None else json.dumps(body).encode()
     # Auth stays in the header. Userinfo in the URL is not sent or printed.
     req = urllib.request.Request(public_url(url), data=data, headers=headers, method=method)
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
     try:
         with opener.open(req, timeout=timeout) as response:
-            raw = response.read().decode()
-            return response.status, raw
+            return response.status, response.read().decode(), response.headers.get("WWW-Authenticate", "")
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
-        return exc.code, raw
+        www = exc.headers.get("WWW-Authenticate", "") if exc.headers else ""
+        return exc.code, raw, www
     except urllib.error.URLError as exc:
-        return None, scrub(f"{type(exc.reason).__name__ if getattr(exc, 'reason', None) else type(exc).__name__}: {exc.reason if getattr(exc, 'reason', None) else exc}")
+        reason = exc.reason if getattr(exc, "reason", None) else exc
+        return None, scrub(f"{type(reason).__name__}: {reason}"), ""
+
+
+def request(url, method, body=None, timeout=20):
+    if css_token:
+        status, raw, www = request_once(url, method, body, timeout, f"Bearer {css_token}")
+        if status == 401:
+            basic = base64.b64encode(f"Token:{css_token}".encode()).decode()
+            status, raw, www = request_once(url, method, body, timeout, f"Basic {basic}")
+        return status, raw, www
+    basic = base64.b64encode(f"{username}:{password}".encode()).decode()
+    status, raw, _www = request_once(url, method, body, timeout, f"Basic {basic}")
+    return status, raw, ""
 
 
 if not key:
@@ -165,9 +182,9 @@ if azure_status != 200 or length != dimensions:
 
 index_url = f"{css_url}/{quote(index_name, safe='')}"
 doc_url = f"{index_url}/_doc/ping"
-exists, exists_body = request(index_url, "GET")
+exists, exists_body, exists_www = request(index_url, "GET")
 if exists != 200:
-    report_css("index exists", index_url, exists, exists_body)
+    report_css("index exists", index_url, exists, exists_body, exists_www)
 if exists == 404:
     mapping = {
         "settings": {"index": {"knn": True}},
@@ -186,30 +203,30 @@ if exists == 404:
             }
         },
     }
-    created, created_body = request(index_url, "PUT", mapping)
+    created, created_body, created_www = request(index_url, "PUT", mapping)
     if created != 200:
-        report_css("create index", index_url, created, created_body)
+        report_css("create index", index_url, created, created_body, created_www)
         print("css_vector_length=")
         raise SystemExit(1)
 elif exists != 200:
     print("css_vector_length=")
     raise SystemExit(1)
 
-written, written_body = request(
+written, written_body, written_www = request(
     doc_url,
     "PUT",
     {"text": "ping", "vector_field": embedding},
 )
 if written != 200:
-    report_css("index doc", doc_url, written, written_body)
+    report_css("index doc", doc_url, written, written_body, written_www)
 if written not in (200, 201):
     print("css_vector_length=")
     raise SystemExit(1)
 
-read_status, read_body = request(doc_url, "GET")
+read_status, read_body, read_www = request(doc_url, "GET")
 stored_length = None
 if read_status != 200:
-    report_css("get doc", doc_url, read_status, read_body)
+    report_css("get doc", doc_url, read_status, read_body, read_www)
 if read_status == 200:
     try:
         stored = json.loads(read_body).get("_source", {}).get("vector_field")

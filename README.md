@@ -109,7 +109,7 @@ export AZURE_OPENAI_API_KEY="your-key"
 
 Port 9200 on the CSS master is VPC-only, so a direct `:9200` request from a Mac times out. Basic auth to `cdp-proxy-api` returns 401. The working Knox path is the token API: `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/`.
 
-`test-css-token.sh` reads `CSS_TOKEN` from the environment and runs `curl -sS --max-time 20 -H "Authorization: Bearer ${CSS_TOKEN}"` against that URL and `"${CSS_URL}_cat/indices?v"`. It prints the HTTP status and up to 500 characters of the body. A 401 prints `the token was rejected`. The token is not printed.
+`test-css-token.sh` reads `CSS_TOKEN` from the environment, trims whitespace and wrapping quotes, and calls that URL with `curl -sS --max-time 20 -H "Authorization: Bearer [REDACTED]"`. It prints `token_set`, `token_len`, the URL with the token removed, and `WWW-Authenticate`. A 401 retries once with the documented form `curl -sS --max-time 20 -u "Token:[REDACTED]"`. The script does not put the token in the query string. A 401 prints `the token was rejected`. The token is not printed.
 
 `test-css.sh` still uses basic auth. It defaults `CSS_URL` to `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-api/opensearch/`. It runs `curl -vk --max-time 20 -u "${USERNAME}:${PASSWORD}" "${CSS_URL}"` and `"${CSS_URL}_cat/indices?v"`, with one slash before `_cat`. It prints `reachable+auth`, `401`, or `timeout`, and exits non-zero on failure. Set `CSS_HOST` only for the private VPC path; the script then uses `"https://${CSS_HOST}:9200/"`.
 

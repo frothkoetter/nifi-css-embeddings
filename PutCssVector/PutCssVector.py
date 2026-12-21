@@ -1,0 +1,301 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""NiFi processor that embeds text and writes it to Cloudera Semantic Search.
+
+The OpenSearch write path follows Apache NiFi PutOpenSearchVector
+(commit 7f29dc5b608b1b4f19866f4a63387d30878742d2):
+https://github.com/apache/nifi/blob/7f29dc5b608b1b4f19866f4a63387d30878742d2/nifi-python-extensions/nifi-text-embeddings-module/src/main/python/vectorstores/PutOpenSearchVector.py
+"""
+
+from nifiapi.documentation import use_case
+from nifiapi.flowfiletransform import FlowFileTransform, FlowFileTransformResult
+from nifiapi.properties import (
+    ExpressionLanguageScope,
+    PropertyDependency,
+    PropertyDescriptor,
+    StandardValidators,
+)
+
+from EmbeddingProvider import (
+    API_KEY,
+    API_VERSION,
+    AZURE_OPENAI_ENDPOINT,
+    DEPLOYMENT,
+    EMBEDDINGS_PROVIDER,
+    MODEL,
+    create_embedding_service,
+)
+from OpenSearchVectorUtils import (
+    COSINESIMIL,
+    HTTP_HOST,
+    INDEX_NAME,
+    L1,
+    L2,
+    LINF,
+    PASSWORD,
+    TEXT_FIELD,
+    USERNAME,
+    VECTOR_FIELD,
+    create_authentication_params,
+    parse_documents,
+)
+
+
+@use_case(
+    description="Create embeddings for JSONL text and store them in Cloudera Semantic Search (OpenSearch).",
+    notes="Each line is a JSON object with a string 'text' field and a 'metadata' object. "
+          "Set HTTP Host to the CSS OpenSearch URL. Choose Embeddings Provider openai or azureopenai.",
+    keywords=["css", "cloudera", "semantic search", "opensearch", "embedding", "vector", "azure", "openai"],
+    configuration="""
+                Set 'Embeddings Provider' to 'azureopenai' or 'openai'.
+                Set 'API Key' to the key for that provider. The property is sensitive.
+                For azureopenai, set 'Azure OpenAI Endpoint' (for example https://cemea-demo.openai.azure.com/),
+                'Deployment', and 'API Version'.
+                For openai, set 'Model'.
+                Set 'HTTP Host' to the Cloudera Semantic Search OpenSearch URL.
+                Set 'Index Name', and Username and Password when CSS requires basic auth.
+                """,
+)
+class PutCssVector(FlowFileTransform):
+    class Java:
+        implements = ["org.apache.nifi.python.processor.FlowFileTransform"]
+
+    class ProcessorDetails:
+        version = "1.0.0"
+        description = (
+            "Creates embeddings with OpenAI or Azure OpenAI and publishes the JSONL "
+            "documents to OpenSearch. Use the HTTP Host of Cloudera Semantic Search. "
+            "Each line needs a string 'text' field and a 'metadata' object."
+        )
+        tags = [
+            "css",
+            "cloudera",
+            "semantic search",
+            "opensearch",
+            "vector",
+            "vectordb",
+            "embeddings",
+            "azure",
+            "openai",
+            "text",
+        ]
+
+    # Engine types. Display value, OpenSearch engine name.
+    NMSLIB = ("nmslib (Non-Metric Space Library)", "nmslib")
+    FAISS = ("faiss (Facebook AI Similarity Search)", "faiss")
+    LUCENE = ("lucene", "lucene")
+
+    ENGINE_VALUES = dict([NMSLIB, FAISS, LUCENE])
+
+    INNERPRODUCT = ("Inner product", "innerproduct")
+
+    NMSLIB_SPACE_TYPE_VALUES = dict([L2, L1, LINF, COSINESIMIL, INNERPRODUCT])
+    FAISS_SPACE_TYPE_VALUES = dict([L2, INNERPRODUCT])
+    LUCENE_SPACE_TYPE_VALUES = dict([L2, COSINESIMIL])
+
+    DEFAULT_INDEX_MAPPING = "Default index mapping"
+    CUSTOM_INDEX_MAPPING = "Custom index mapping"
+
+    DOC_ID_FIELD_NAME = PropertyDescriptor(
+        name="Document ID Field Name",
+        description="Specifies the name of the field in the 'metadata' element of each document where the document's ID can be found. "
+                    "If not specified, an ID will be generated based on the FlowFile's filename and a one-up number.",
+        required=False,
+        validators=[StandardValidators.NON_EMPTY_VALIDATOR],
+        expression_language_scope=ExpressionLanguageScope.FLOWFILE_ATTRIBUTES,
+    )
+    NEW_INDEX_STRATEGY = PropertyDescriptor(
+        name="New Index Strategy",
+        description="Specifies the Mapping strategy to use for new index creation. The default template values are the following: "
+                    "{engine: nmslib, space_type: l2, ef_search: 512, ef_construction: 512, m: 16}. "
+                    "Cloudera Semantic Search often requires the lucene engine; choose Custom index mapping and Engine lucene when creating an index.",
+        allowable_values=[DEFAULT_INDEX_MAPPING, CUSTOM_INDEX_MAPPING],
+        default_value=DEFAULT_INDEX_MAPPING,
+        required=False,
+    )
+    ENGINE = PropertyDescriptor(
+        name="Engine",
+        description="The approximate k-NN library to use for indexing and search.",
+        allowable_values=list(ENGINE_VALUES.keys()),
+        default_value=NMSLIB[0],
+        required=False,
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+    )
+    NMSLIB_SPACE_TYPE = PropertyDescriptor(
+        name="NMSLIB Space Type",
+        description="The vector space used to calculate the distance between vectors.",
+        allowable_values=list(NMSLIB_SPACE_TYPE_VALUES.keys()),
+        default_value=L2[0],
+        required=False,
+        dependencies=[
+            PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING),
+            PropertyDependency(ENGINE, NMSLIB[0]),
+        ],
+    )
+    FAISS_SPACE_TYPE = PropertyDescriptor(
+        name="FAISS Space Type",
+        description="The vector space used to calculate the distance between vectors.",
+        allowable_values=list(FAISS_SPACE_TYPE_VALUES.keys()),
+        default_value=L2[0],
+        required=False,
+        dependencies=[
+            PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING),
+            PropertyDependency(ENGINE, FAISS[0]),
+        ],
+    )
+    LUCENE_SPACE_TYPE = PropertyDescriptor(
+        name="Lucene Space Type",
+        description="The vector space used to calculate the distance between vectors.",
+        allowable_values=list(LUCENE_SPACE_TYPE_VALUES.keys()),
+        default_value=L2[0],
+        required=False,
+        dependencies=[
+            PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING),
+            PropertyDependency(ENGINE, LUCENE[0]),
+        ],
+    )
+    EF_SEARCH = PropertyDescriptor(
+        name="EF Search",
+        description="The size of the dynamic list used during k-NN searches. Higher values lead to more accurate but slower searches.",
+        default_value="512",
+        required=False,
+        validators=[StandardValidators.NON_NEGATIVE_INTEGER_VALIDATOR],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+    )
+    EF_CONSTRUCTION = PropertyDescriptor(
+        name="EF Construction",
+        description="The size of the dynamic list used during k-NN graph creation. Higher values lead to a more accurate graph but slower indexing speed.",
+        default_value="512",
+        required=False,
+        validators=[StandardValidators.NON_NEGATIVE_INTEGER_VALIDATOR],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+    )
+    M = PropertyDescriptor(
+        name="M",
+        description="The number of bidirectional links that the plugin creates for each new element. Increasing and "
+                    "decreasing this value can have a large impact on memory consumption. Keep this value between 2 and 100.",
+        default_value="16",
+        required=False,
+        validators=[StandardValidators.create_long_validator(2, 100, True)],
+        dependencies=[PropertyDependency(NEW_INDEX_STRATEGY, CUSTOM_INDEX_MAPPING)],
+    )
+
+    properties = [
+        EMBEDDINGS_PROVIDER,
+        API_KEY,
+        MODEL,
+        AZURE_OPENAI_ENDPOINT,
+        DEPLOYMENT,
+        API_VERSION,
+        HTTP_HOST,
+        USERNAME,
+        PASSWORD,
+        INDEX_NAME,
+        DOC_ID_FIELD_NAME,
+        VECTOR_FIELD,
+        TEXT_FIELD,
+        NEW_INDEX_STRATEGY,
+        ENGINE,
+        NMSLIB_SPACE_TYPE,
+        FAISS_SPACE_TYPE,
+        LUCENE_SPACE_TYPE,
+        EF_SEARCH,
+        EF_CONSTRUCTION,
+        M,
+    ]
+
+    embeddings = None
+
+    def __init__(self, **kwargs):
+        pass
+
+    def getPropertyDescriptors(self):
+        return self.properties
+
+    def onScheduled(self, context):
+        self.embeddings = create_embedding_service(context)
+
+    def transform(self, context, flowfile):
+        secrets = (
+            context.getProperty(API_KEY).getValue(),
+            context.getProperty(PASSWORD).getValue(),
+        )
+        try:
+            return self._transform(context, flowfile)
+        except Exception as exc:
+            raise RuntimeError(_redact(str(exc), secrets)) from None
+
+    def _transform(self, context, flowfile):
+        if self.embeddings is None:
+            raise RuntimeError("Processor is not scheduled")
+
+        file_name = flowfile.getAttribute("filename")
+        http_host = context.getProperty(HTTP_HOST).evaluateAttributeExpressions(flowfile).getValue()
+        index_name = context.getProperty(INDEX_NAME).evaluateAttributeExpressions(flowfile).getValue()
+        id_field_name = context.getProperty(self.DOC_ID_FIELD_NAME).evaluateAttributeExpressions(flowfile).getValue()
+        vector_field = context.getProperty(VECTOR_FIELD).evaluateAttributeExpressions(flowfile).getValue()
+        text_field = context.getProperty(TEXT_FIELD).evaluateAttributeExpressions(flowfile).getValue()
+        new_index_strategy = context.getProperty(self.NEW_INDEX_STRATEGY).evaluateAttributeExpressions().getValue()
+
+        params = {"vector_field": vector_field, "text_field": text_field}
+        params.update(create_authentication_params(context))
+
+        if new_index_strategy == self.CUSTOM_INDEX_MAPPING:
+            engine = context.getProperty(self.ENGINE).evaluateAttributeExpressions().getValue()
+            params["engine"] = self.ENGINE_VALUES.get(engine)
+
+            if engine == self.NMSLIB[0]:
+                space_type = context.getProperty(self.NMSLIB_SPACE_TYPE).evaluateAttributeExpressions().getValue()
+                params["space_type"] = self.NMSLIB_SPACE_TYPE_VALUES.get(space_type)
+            if engine == self.FAISS[0]:
+                space_type = context.getProperty(self.FAISS_SPACE_TYPE).evaluateAttributeExpressions().getValue()
+                params["space_type"] = self.FAISS_SPACE_TYPE_VALUES.get(space_type)
+            if engine == self.LUCENE[0]:
+                space_type = context.getProperty(self.LUCENE_SPACE_TYPE).evaluateAttributeExpressions().getValue()
+                params["space_type"] = self.LUCENE_SPACE_TYPE_VALUES.get(space_type)
+
+            params["ef_search"] = context.getProperty(self.EF_SEARCH).evaluateAttributeExpressions().asInteger()
+            params["ef_construction"] = context.getProperty(self.EF_CONSTRUCTION).evaluateAttributeExpressions().asInteger()
+            params["m"] = context.getProperty(self.M).evaluateAttributeExpressions().asInteger()
+
+        json_lines = flowfile.getContentsAsBytes().decode()
+        parsed_documents = parse_documents(json_lines, id_field_name, file_name)
+        if not parsed_documents["texts"]:
+            return FlowFileTransformResult(relationship="success")
+
+        from langchain.vectorstores import OpenSearchVectorSearch
+
+        vectorstore = OpenSearchVectorSearch(
+            opensearch_url=http_host,
+            index_name=index_name,
+            embedding_function=self.embeddings,
+            **params,
+        )
+        vectorstore.add_texts(
+            texts=parsed_documents["texts"],
+            metadatas=parsed_documents["metadatas"],
+            ids=parsed_documents["ids"],
+            bulk_size=len(parsed_documents["texts"]),
+            **params,
+        )
+        return FlowFileTransformResult(relationship="success")
+
+
+def _redact(message, secrets):
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "***")
+    return message

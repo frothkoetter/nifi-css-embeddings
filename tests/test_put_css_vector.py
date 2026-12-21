@@ -1,0 +1,280 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PROCESSOR_DIR = ROOT / "PutCssVector"
+sys.path.insert(0, str(PROCESSOR_DIR))
+
+from EmbeddingProvider import AZURE_OPENAI, OPENAI, create_embedding_service  # noqa: E402
+from OpenSearchVectorUtils import create_authentication_params, parse_documents  # noqa: E402
+from PutCssVector import PutCssVector  # noqa: E402
+
+FakeOpenAI = sys.modules["openai"].OpenAI
+FakeAzure = sys.modules["openai"].AzureOpenAI
+AzureKeyCredential = sys.modules["azure.core.credentials"].AzureKeyCredential
+OpenSearchVectorSearch = sys.modules["langchain.vectorstores"].OpenSearchVectorSearch
+
+
+AZURE_VALUES = {
+    "Embeddings Provider": AZURE_OPENAI,
+    "API Key": "azure-secret",
+    "Model": "text-embedding-3-large",
+    "Azure OpenAI Endpoint": "https://cemea-demo.openai.azure.com/",
+    "Deployment": "cemea-hol-text-embedding-3-large",
+    "API Version": "2024-12-01-preview",
+    "HTTP Host": "https://css.example:9200",
+    "Username": "css-user",
+    "Password": "css-secret",
+    "Index Name": "docs",
+    "Document ID Field Name": "id",
+    "Vector Field Name": "vector_field",
+    "Text Field Name": "text",
+    "New Index Strategy": "Default index mapping",
+}
+
+OPENAI_VALUES = dict(AZURE_VALUES, **{
+    "Embeddings Provider": OPENAI,
+    "API Key": "openai-secret",
+    "Model": "text-embedding-3-large",
+})
+
+
+class FakeValue:
+    def __init__(self, value):
+        self._value = value
+
+    def getValue(self):
+        return self._value
+
+    def evaluateAttributeExpressions(self, flowfile=None):
+        return self
+
+    def asInteger(self):
+        return int(self._value)
+
+
+class FakeContext:
+    def __init__(self, values):
+        self.values = values
+
+    def getProperty(self, descriptor):
+        name = descriptor.name
+        if name not in self.values:
+            raise AssertionError(f"missing property {name}")
+        return FakeValue(self.values[name])
+
+
+class FakeFlowFile:
+    def __init__(self, content, filename="notes.jsonl"):
+        self.content = content
+        self.filename = filename
+
+    def getContentsAsBytes(self):
+        return self.content.encode()
+
+    def getAttribute(self, name):
+        if name == "filename":
+            return self.filename
+        return None
+
+
+@pytest.fixture(autouse=True)
+def reset_recorders():
+    FakeOpenAI.created.clear()
+    FakeAzure.created.clear()
+    AzureKeyCredential.created.clear()
+    OpenSearchVectorSearch.instances.clear()
+    yield
+
+
+def descriptor_map():
+    return {item.name: item for item in PutCssVector().getPropertyDescriptors()}
+
+
+def test_property_names_defaults_and_sensitivity():
+    props = descriptor_map()
+    assert props["Embeddings Provider"].default_value == "azureopenai"
+    assert list(props["Embeddings Provider"].allowable_values) == ["openai", "azureopenai"]
+    assert props["API Key"].sensitive is True
+    assert getattr(props["API Key"], "default_value", None) is None
+    assert props["Model"].default_value == "text-embedding-3-large"
+    assert props["Deployment"].default_value == "cemea-hol-text-embedding-3-large"
+    assert props["API Version"].default_value == "2024-12-01-preview"
+    assert getattr(props["Azure OpenAI Endpoint"], "default_value", None) is None
+    assert "https://cemea-demo.openai.azure.com/" in props["Azure OpenAI Endpoint"].description
+    assert props["Password"].sensitive is True
+    assert props["HTTP Host"].default_value == "http://localhost:9200"
+    assert props["Vector Field Name"].default_value == "vector_field"
+    assert props["Text Field Name"].default_value == "text"
+    assert props["New Index Strategy"].default_value == "Default index mapping"
+    assert props["M"].default_value == "16"
+
+    for azure_only in ("Azure OpenAI Endpoint", "Deployment", "API Version"):
+        assert props[azure_only].dependencies[0].value == "azureopenai"
+    assert props["Model"].dependencies[0].value == "openai"
+
+
+def test_source_has_no_hardcoded_secret():
+    source = "\n".join(
+        path.read_text()
+        for path in PROCESSOR_DIR.glob("*.py")
+    )
+    assert "api_key=\"" not in source
+    assert "sk-" not in source
+    assert "AzureKeyCredential(" in source
+    assert "AzureOpenAI(" in source
+    assert "OpenAI(" in source
+
+
+def test_azure_provider_uses_azure_openai_and_key_credential():
+    service = create_embedding_service(FakeContext(AZURE_VALUES))
+
+    assert service.provider == "azureopenai"
+    assert service.model == "cemea-hol-text-embedding-3-large"
+    assert AzureKeyCredential.created == ["azure-secret"]
+    assert len(FakeAzure.created) == 1
+    assert FakeOpenAI.created == []
+    client = FakeAzure.created[0]
+    assert client.kwargs["azure_endpoint"] == "https://cemea-demo.openai.azure.com"
+    assert client.kwargs["api_version"] == "2024-12-01-preview"
+    assert client.kwargs["api_key"] == "credential:azure-secret"
+
+    vectors = service.embed_documents(["one", "two"])
+    assert vectors == [[0.0, 0.25], [1.0, 0.25]]
+    assert client.calls == [{
+        "model": "cemea-hol-text-embedding-3-large",
+        "input": ["one", "two"],
+    }]
+
+
+def test_openai_provider_keeps_the_openai_client():
+    service = create_embedding_service(FakeContext(OPENAI_VALUES))
+
+    assert service.provider == "openai"
+    assert service.model == "text-embedding-3-large"
+    assert AzureKeyCredential.created == []
+    assert FakeAzure.created == []
+    assert len(FakeOpenAI.created) == 1
+    assert FakeOpenAI.created[0].kwargs == {"api_key": "openai-secret"}
+    assert service.embed_query("hello") == [0.0, 0.25]
+    assert FakeOpenAI.created[0].calls[0]["model"] == "text-embedding-3-large"
+
+
+def test_embedding_errors_redact_the_api_key():
+    service = create_embedding_service(FakeContext(AZURE_VALUES))
+
+    def explode(**kwargs):
+        raise RuntimeError(f"rejected key azure-secret for model {kwargs['model']}")
+
+    FakeAzure.created[0].embeddings.create = explode
+    with pytest.raises(RuntimeError) as caught:
+        service.embed_documents(["hello"])
+    assert "azure-secret" not in str(caught.value)
+    assert "***" in str(caught.value)
+
+
+def test_authentication_params_match_put_opensearch_vector():
+    params = create_authentication_params(FakeContext(AZURE_VALUES))
+    assert params == {"verify_certs": "true", "http_auth": ("css-user", "css-secret")}
+
+    without_password = dict(AZURE_VALUES, Password=None)
+    assert create_authentication_params(FakeContext(without_password)) == {"verify_certs": "true"}
+
+
+def test_parse_documents_uses_metadata_id_and_filename_fallback():
+    payload = "\n".join([
+        json.dumps({"text": "alpha", "metadata": {"id": "a-1", "empty": None, "source": "n"}}),
+        "",
+        json.dumps({"text": "beta", "metadata": {"source": "n"}}),
+    ])
+    parsed = parse_documents(payload, "id", "notes.jsonl")
+    assert parsed["texts"] == ["alpha", "beta"]
+    assert parsed["metadatas"] == [{"id": "a-1", "source": "n"}, {"source": "n"}]
+    assert parsed["ids"] == ["a-1", "notes.jsonl-3"]
+
+
+def test_transform_writes_embeddings_to_opensearch():
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(
+        json.dumps({"text": "alpha", "metadata": {"id": "a-1", "source": "n"}}) + "\n"
+    )
+
+    result = processor.transform(context, flowfile)
+
+    assert result.relationship == "success"
+    assert len(OpenSearchVectorSearch.instances) == 1
+    store = OpenSearchVectorSearch.instances[0]
+    assert store.kwargs["opensearch_url"] == "https://css.example:9200"
+    assert store.kwargs["index_name"] == "docs"
+    assert store.kwargs["http_auth"] == ("css-user", "css-secret")
+    assert store.kwargs["verify_certs"] == "true"
+    assert store.kwargs["vector_field"] == "vector_field"
+    assert store.kwargs["text_field"] == "text"
+    assert store.kwargs["embedding_function"] is processor.embeddings
+    assert store.added["texts"] == ["alpha"]
+    assert store.added["metadatas"] == [{"id": "a-1", "source": "n"}]
+    assert store.added["ids"] == ["a-1"]
+    assert store.added["bulk_size"] == 1
+    assert store.added["http_auth"] == ("css-user", "css-secret")
+
+
+def test_custom_index_mapping_passes_lucene_settings():
+    values = dict(AZURE_VALUES, **{
+        "New Index Strategy": "Custom index mapping",
+        "Engine": "lucene",
+        "Lucene Space Type": "Cosine similarity",
+        "EF Search": "256",
+        "EF Construction": "128",
+        "M": "8",
+    })
+    processor = PutCssVector()
+    context = FakeContext(values)
+    processor.onScheduled(context)
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+
+    processor.transform(context, flowfile)
+
+    added = OpenSearchVectorSearch.instances[0].added
+    assert added["engine"] == "lucene"
+    assert added["space_type"] == "cosinesimil"
+    assert added["ef_search"] == 256
+    assert added["ef_construction"] == 128
+    assert added["m"] == 8
+
+
+def test_transform_redacts_opensearch_password():
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+    original = OpenSearchVectorSearch.add_texts
+
+    def explode(self, **kwargs):
+        raise RuntimeError("auth failed for css-secret and azure-secret")
+
+    OpenSearchVectorSearch.add_texts = explode
+    flowfile = FakeFlowFile(json.dumps({"text": "alpha", "metadata": {"id": "a-1"}}))
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            processor.transform(context, flowfile)
+    finally:
+        OpenSearchVectorSearch.add_texts = original
+    message = str(caught.value)
+    assert "css-secret" not in message
+    assert "azure-secret" not in message
+    assert "***" in message
+
+
+def test_empty_flowfile_does_not_call_opensearch():
+    processor = PutCssVector()
+    context = FakeContext(AZURE_VALUES)
+    processor.onScheduled(context)
+    result = processor.transform(context, FakeFlowFile("\n\n"))
+    assert result.relationship == "success"
+    assert OpenSearchVectorSearch.instances == []
+
+

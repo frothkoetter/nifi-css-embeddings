@@ -1,0 +1,7 @@
+# Drop-in dependencies for the PutCssVector NiFi Python processor.
+# Versions match the OpenSearch write path of Apache NiFi PutOpenSearchVector
+# at commit 7f29dc5b608b1b4f19866f4a63387d30878742d2.
+openai==1.58.1
+azure-core==1.32.0
+langchain==0.1.11
+opensearch-py==2.4.2

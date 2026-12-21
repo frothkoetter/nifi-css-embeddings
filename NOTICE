@@ -1,0 +1,8 @@
+nifi-css-embeddings
+Copyright 2026 the authors of this repository
+
+This product includes software derived from Apache NiFi
+(https://nifi.apache.org/), specifically PutOpenSearchVector and
+OpenSearchVectorUtils at commit 7f29dc5b608b1b4f19866f4a63387d30878742d2
+(https://github.com/apache/nifi/tree/7f29dc5b608b1b4f19866f4a63387d30878742d2/nifi-python-extensions/nifi-text-embeddings-module/src/main/python/vectorstores),
+licensed under the Apache License, Version 2.0.

@@ -26,7 +26,7 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | --- | --- |
 | Azure OpenAI Endpoint | none; example `https://cemea-demo.openai.azure.com/` |
 | Deployment | `cemea-hol-text-embedding-3-large` |
-| API Version | `2024-02-01` |
+| API Version | `2024-12-01-preview` |
 
 **openai** uses the public OpenAI embeddings API (`OpenAI`) and **Model**.
 
@@ -45,7 +45,7 @@ Set **Embeddings Provider** to `azureopenai` or `openai`.
 | Model | `text-embedding-3-large` | Used when provider is `openai` |
 | Azure OpenAI Endpoint | | Used when provider is `azureopenai` |
 | Deployment | `cemea-hol-text-embedding-3-large` | Used when provider is `azureopenai` |
-| API Version | `2024-02-01` | Azure `api_version`. `2023-05-15` ignores `dimensions` |
+| API Version | `2024-12-01-preview` | Azure `api_version`. `2023-05-15` ignores `dimensions`. `2024-02-01` still supports `dimensions` |
 | HTTP Host | `http://localhost:9200` | CSS / OpenSearch URL. The path is kept. For Knox, set `https://triton-css-gateway.se-sandb.a465-9q4k.cloudera.site/triton-css/cdp-proxy-token/opensearch/` |
 | Username | | OpenSearch basic auth. Not sent when Knox Token is set |
 | Password | | Sensitive. OpenSearch basic auth. Not sent when Knox Token is set |
@@ -88,10 +88,10 @@ Scripts in `scripts/` read secrets from the environment. They take no secret arg
 | `AZURE_OPENAI_ENDPOINT` | `https://cemea-demo.openai.azure.com/` |
 | `AZURE_OPENAI_API_KEY` | none |
 | `AZURE_OPENAI_DEPLOYMENT` | `cemea-hol-text-embedding-3-large` |
-| `AZURE_OPENAI_API_VERSION` | `2024-02-01` |
+| `AZURE_OPENAI_API_VERSION` | `2024-12-01-preview` |
 | `CSS_INDEX` | `css-embed-test` |
 
-`AZURE_OPENAI_API_VERSION` applies to `scripts/test-azure-embeddings.sh` and `scripts/test-embed-and-index.sh`. The processor property **API Version** defaults to `2024-02-01`. Azure API version `2023-05-15` ignores `dimensions` and returns the model's full vector, 3072 for `text-embedding-3-large`. `2024-02-01` is the minimum that honors `dimensions`.
+`AZURE_OPENAI_API_VERSION` applies to `scripts/test-azure-embeddings.sh` and `scripts/test-embed-and-index.sh`. The processor property **API Version** defaults to `2024-12-01-preview`. Azure API version `2023-05-15` ignores `dimensions` and returns the model's full vector, 3072 for `text-embedding-3-large`. `2024-02-01` still supports `dimensions`.
 
 From the repository root. Use double quotes so the shell expands the variables:
 

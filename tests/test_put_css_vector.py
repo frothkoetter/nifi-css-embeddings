@@ -110,7 +110,7 @@ def test_property_names_defaults_and_sensitivity():
     assert getattr(props["API Key"], "default_value", None) is None
     assert props["Model"].default_value == "text-embedding-3-large"
     assert props["Deployment"].default_value == "cemea-hol-text-embedding-3-large"
-    assert props["API Version"].default_value == "2024-02-01"
+    assert props["API Version"].default_value == "2024-12-01-preview"
     assert getattr(props["Azure OpenAI Endpoint"], "default_value", None) is None
     assert "https://cemea-demo.openai.azure.com/" in props["Azure OpenAI Endpoint"].description
     assert props["Password"].sensitive is True

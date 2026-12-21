@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 key = os.environ.get("AZURE_OPENAI_API_KEY", "")
 endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "https://cemea-demo.openai.azure.com/").rstrip("/")
 deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "cemea-hol-text-embedding-3-large")
-api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-02-01")
+api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-12-01-preview")
 host = urlsplit(endpoint).hostname or endpoint
 
 

@@ -6,6 +6,8 @@ The write path follows [PutOpenSearchVector](https://github.com/apache/nifi/blob
 
 `PutCssVector.py` is one file and does not import other local modules, so Cloudera DataFlow can load it by itself. Keep `requirements.txt` in the same directory. Copy both into NiFi's Python extensions directory (for example `$NIFI_HOME/python/extensions/PutCssVector`) and refresh the processor list. Requires NiFi 2 Python (3.10 or 3.11).
 
+The Triton RAG flow is [flows/triton-rag.json](flows/triton-rag.json). Bucket paths, the manifest object, and the OpenSearch index are in [docs/setup.md](docs/setup.md).
+
 ## FlowFile format
 
 JSON Lines. Each line is one document:
